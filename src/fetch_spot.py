@@ -1,7 +1,7 @@
 import json
 import sqlite3
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import pandas as pd
 from fyers_apiv3 import fyersModel
@@ -35,7 +35,9 @@ def get_chunks(years_back: int, chunk_days: int):
     end = datetime.now(timezone.utc).date()
     start = end - timedelta(days=365 * years_back)
     chunks = []
-    cur = start
+    # Align to a fixed grid so only the newest partial chunk grows daily.
+    anchor = date(2000, 1, 1)
+    cur = start - timedelta(days=(start - anchor).days % chunk_days)
     while cur <= end:
         nxt = min(cur + timedelta(days=chunk_days - 1), end)
         chunks.append((cur.isoformat(), nxt.isoformat()))
@@ -47,6 +49,7 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
     out_file = out_dir / "spot_1m.parquet"
     chunks = get_chunks(config.YEARS_BACK, config.CHUNK_DAYS)
     all_frames = []
+    pending = []
 
     if out_file.exists():
         all_frames.append(pd.read_parquet(out_file))
@@ -74,6 +77,9 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
         if elapsed < min_interval:
             time.sleep(min_interval - elapsed)
 
+        if resp.get("code") == -429 or "429" in str(resp.get("message", "")):
+            raise RuntimeError(f"Rate limit hit: {resp}. Stopping immediately to avoid daily lockout.")
+
         if resp.get("s") == "ok" and resp.get("candles"):
             df = pd.DataFrame(
                 resp["candles"],
@@ -81,32 +87,37 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             )
             df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
             all_frames.append(df)
-            conn.execute(
-                "INSERT OR REPLACE INTO spot_chunks VALUES (?, ?, ?, ?)",
-                (fyers_symbol, r_from, r_to, len(df)),
-            )
-            conn.commit()
+            pending.append((fyers_symbol, r_from, r_to, len(df)))
             print(f"[{name}] {r_from} -> {r_to}: {len(df)} rows")
         elif resp.get("s") == "no_data":
-            conn.execute(
-                "INSERT OR REPLACE INTO spot_chunks VALUES (?, ?, ?, ?)",
-                (fyers_symbol, r_from, r_to, 0),
-            )
-            conn.commit()
+            pending.append((fyers_symbol, r_from, r_to, 0))
             print(f"[{name}] {r_from} -> {r_to}: no_data")
         else:
             print(f"[{name}] ERROR {r_from} -> {r_to}: {resp}")
             break
 
-    if all_frames:
+    if pending and all_frames:
         merged = (
             pd.concat(all_frames, ignore_index=True)
             .drop_duplicates(subset=["timestamp"])
             .sort_values("timestamp")
             .reset_index(drop=True)
         )
-        merged.to_parquet(out_file, index=False, compression="zstd")
+        # Publish the complete file before recording any new chunks.
+        tmp_file = out_file.with_suffix(".parquet.tmp")
+        try:
+            merged.to_parquet(tmp_file, index=False, compression="zstd")
+            tmp_file.replace(out_file)
+        finally:
+            tmp_file.unlink(missing_ok=True)
         print(f"[{name}] Saved {len(merged):,} total rows -> {out_file}")
+
+    if pending:
+        with conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO spot_chunks VALUES (?, ?, ?, ?)", pending
+            )
+
 
 def main():
     fyers = fyersModel.FyersModel(

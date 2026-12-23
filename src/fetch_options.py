@@ -127,6 +127,10 @@ def select_atm_contracts(spot_window: pd.DataFrame, all_option_symbols: List[str
     return selected
 
 
+class ContractAPIError(Exception):
+    """A failed contract request, distinct from an empty history."""
+
+
 def fetch_contract_1m(
     fyers,
     contract_symbol: str,
@@ -168,7 +172,9 @@ def fetch_contract_1m(
         elif resp.get("s") == "no_data":
             pass
         else:
-            return pd.DataFrame()
+            code = resp.get("code", "unknown")
+            message = resp.get("message") or resp.get("msg") or str(resp)
+            raise ContractAPIError(f"api_error:{code}: {message}")
         cur = nxt + timedelta(days=1)
 
     if not frames:
@@ -229,7 +235,13 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str, buck
 
         expiry_frames = []
         for sym, strike, opt_type in targets:
-            df = fetch_contract_1m(fyers, sym, strike, opt_type, win_start, win_end, min_interval)
+            try:
+                df = fetch_contract_1m(
+                    fyers, sym, strike, opt_type, win_start, win_end, min_interval
+                )
+            except ContractAPIError as exc:
+                log_missing(underlying, expiry, sym, str(exc))
+                continue
             if df.empty:
                 log_missing(underlying, expiry, sym, "no_data")
             else:
@@ -249,10 +261,10 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str, buck
 
         conn.execute(
             "INSERT OR REPLACE INTO option_expiries VALUES (?, ?, ?, ?)",
-            (underlying, expiry, len(targets), total_rows),
+            (underlying, expiry, len(expiry_frames), total_rows),
         )
         conn.commit()
-        print(f"[{name}] expiry={expiry} ({win_start}..{win_end}): {len(targets)} contracts, {total_rows:,} rows")
+        print(f"[{name}] expiry={expiry} ({win_start}..{win_end}): {len(expiry_frames)}/{len(targets)} contracts, {total_rows:,} rows")
         prev_expiry = expiry
 
 
