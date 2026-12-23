@@ -1,0 +1,7 @@
+.venv/
+.env
+data/
+state/
+__pycache__/
+*.parquet
+*.sqlite

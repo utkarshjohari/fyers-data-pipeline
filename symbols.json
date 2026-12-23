@@ -1,0 +1,210 @@
+{
+  "NIFTY50": {
+    "fyers": "NSE:NIFTY50-INDEX",
+    "bucket": "NIFTY50"
+  },
+  "BANKNIFTY": {
+    "fyers": "NSE:NIFTYBANK-INDEX",
+    "bucket": "BANKNIFTY"
+  },
+  "ADANIENT": {
+    "fyers": "NSE:ADANIENT-EQ",
+    "bucket": "stocks/ADANIENT"
+  },
+  "ADANIPORTS": {
+    "fyers": "NSE:ADANIPORTS-EQ",
+    "bucket": "stocks/ADANIPORTS"
+  },
+  "APOLLOHOSP": {
+    "fyers": "NSE:APOLLOHOSP-EQ",
+    "bucket": "stocks/APOLLOHOSP"
+  },
+  "ASIANPAINT": {
+    "fyers": "NSE:ASIANPAINT-EQ",
+    "bucket": "stocks/ASIANPAINT"
+  },
+  "AXISBANK": {
+    "fyers": "NSE:AXISBANK-EQ",
+    "bucket": "stocks/AXISBANK"
+  },
+  "BSE": {
+    "fyers": "NSE:BSE-EQ",
+    "bucket": "stocks/BSE"
+  },
+  "BAJAJ-AUTO": {
+    "fyers": "NSE:BAJAJ-AUTO-EQ",
+    "bucket": "stocks/BAJAJ-AUTO"
+  },
+  "BAJFINANCE": {
+    "fyers": "NSE:BAJFINANCE-EQ",
+    "bucket": "stocks/BAJFINANCE"
+  },
+  "BAJAJFINSV": {
+    "fyers": "NSE:BAJAJFINSV-EQ",
+    "bucket": "stocks/BAJAJFINSV"
+  },
+  "BEL": {
+    "fyers": "NSE:BEL-EQ",
+    "bucket": "stocks/BEL"
+  },
+  "BHARTIARTL": {
+    "fyers": "NSE:BHARTIARTL-EQ",
+    "bucket": "stocks/BHARTIARTL"
+  },
+  "CIPLA": {
+    "fyers": "NSE:CIPLA-EQ",
+    "bucket": "stocks/CIPLA"
+  },
+  "COALINDIA": {
+    "fyers": "NSE:COALINDIA-EQ",
+    "bucket": "stocks/COALINDIA"
+  },
+  "DRREDDY": {
+    "fyers": "NSE:DRREDDY-EQ",
+    "bucket": "stocks/DRREDDY"
+  },
+  "EICHERMOT": {
+    "fyers": "NSE:EICHERMOT-EQ",
+    "bucket": "stocks/EICHERMOT"
+  },
+  "ETERNAL": {
+    "fyers": "NSE:ETERNAL-EQ",
+    "bucket": "stocks/ETERNAL"
+  },
+  "GRASIM": {
+    "fyers": "NSE:GRASIM-EQ",
+    "bucket": "stocks/GRASIM"
+  },
+  "HCLTECH": {
+    "fyers": "NSE:HCLTECH-EQ",
+    "bucket": "stocks/HCLTECH"
+  },
+  "HDFCBANK": {
+    "fyers": "NSE:HDFCBANK-EQ",
+    "bucket": "stocks/HDFCBANK"
+  },
+  "HDFCLIFE": {
+    "fyers": "NSE:HDFCLIFE-EQ",
+    "bucket": "stocks/HDFCLIFE"
+  },
+  "HINDALCO": {
+    "fyers": "NSE:HINDALCO-EQ",
+    "bucket": "stocks/HINDALCO"
+  },
+  "HINDUNILVR": {
+    "fyers": "NSE:HINDUNILVR-EQ",
+    "bucket": "stocks/HINDUNILVR"
+  },
+  "ICICIBANK": {
+    "fyers": "NSE:ICICIBANK-EQ",
+    "bucket": "stocks/ICICIBANK"
+  },
+  "ITC": {
+    "fyers": "NSE:ITC-EQ",
+    "bucket": "stocks/ITC"
+  },
+  "INFY": {
+    "fyers": "NSE:INFY-EQ",
+    "bucket": "stocks/INFY"
+  },
+  "INDIGO": {
+    "fyers": "NSE:INDIGO-EQ",
+    "bucket": "stocks/INDIGO"
+  },
+  "JSWSTEEL": {
+    "fyers": "NSE:JSWSTEEL-EQ",
+    "bucket": "stocks/JSWSTEEL"
+  },
+  "JIOFIN": {
+    "fyers": "NSE:JIOFIN-EQ",
+    "bucket": "stocks/JIOFIN"
+  },
+  "KOTAKBANK": {
+    "fyers": "NSE:KOTAKBANK-EQ",
+    "bucket": "stocks/KOTAKBANK"
+  },
+  "LT": {
+    "fyers": "NSE:LT-EQ",
+    "bucket": "stocks/LT"
+  },
+  "M&M": {
+    "fyers": "NSE:M&M-EQ",
+    "bucket": "stocks/M&M"
+  },
+  "MARUTI": {
+    "fyers": "NSE:MARUTI-EQ",
+    "bucket": "stocks/MARUTI"
+  },
+  "MAXHEALTH": {
+    "fyers": "NSE:MAXHEALTH-EQ",
+    "bucket": "stocks/MAXHEALTH"
+  },
+  "NTPC": {
+    "fyers": "NSE:NTPC-EQ",
+    "bucket": "stocks/NTPC"
+  },
+  "NESTLEIND": {
+    "fyers": "NSE:NESTLEIND-EQ",
+    "bucket": "stocks/NESTLEIND"
+  },
+  "ONGC": {
+    "fyers": "NSE:ONGC-EQ",
+    "bucket": "stocks/ONGC"
+  },
+  "POWERGRID": {
+    "fyers": "NSE:POWERGRID-EQ",
+    "bucket": "stocks/POWERGRID"
+  },
+  "RELIANCE": {
+    "fyers": "NSE:RELIANCE-EQ",
+    "bucket": "stocks/RELIANCE"
+  },
+  "SBILIFE": {
+    "fyers": "NSE:SBILIFE-EQ",
+    "bucket": "stocks/SBILIFE"
+  },
+  "SHRIRAMFIN": {
+    "fyers": "NSE:SHRIRAMFIN-EQ",
+    "bucket": "stocks/SHRIRAMFIN"
+  },
+  "SBIN": {
+    "fyers": "NSE:SBIN-EQ",
+    "bucket": "stocks/SBIN"
+  },
+  "SUNPHARMA": {
+    "fyers": "NSE:SUNPHARMA-EQ",
+    "bucket": "stocks/SUNPHARMA"
+  },
+  "TCS": {
+    "fyers": "NSE:TCS-EQ",
+    "bucket": "stocks/TCS"
+  },
+  "TATACONSUM": {
+    "fyers": "NSE:TATACONSUM-EQ",
+    "bucket": "stocks/TATACONSUM"
+  },
+  "TMPV": {
+    "fyers": "NSE:TMPV-EQ",
+    "bucket": "stocks/TMPV"
+  },
+  "TATASTEEL": {
+    "fyers": "NSE:TATASTEEL-EQ",
+    "bucket": "stocks/TATASTEEL"
+  },
+  "TECHM": {
+    "fyers": "NSE:TECHM-EQ",
+    "bucket": "stocks/TECHM"
+  },
+  "TITAN": {
+    "fyers": "NSE:TITAN-EQ",
+    "bucket": "stocks/TITAN"
+  },
+  "TRENT": {
+    "fyers": "NSE:TRENT-EQ",
+    "bucket": "stocks/TRENT"
+  },
+  "ULTRACEMCO": {
+    "fyers": "NSE:ULTRACEMCO-EQ",
+    "bucket": "stocks/ULTRACEMCO"
+  }
+}
