@@ -1,0 +1,10 @@
+frames:
+  1m: {}
+grid:
+  time: ['09:20','09:30','10:00']
+  intraday: [true,false]
+  strike: [atm, steps1, steps2, steps3, delta0.15, delta0.20]
+  hard_sl: [1.25,1.5,2]
+  trail_other: [false,true]
+  exit: [credit0.5,credit0.6]
+defaults: {hold: 750}

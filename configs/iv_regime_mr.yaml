@@ -1,0 +1,7 @@
+frames:
+  5m: {}
+  15m: {}
+grid:
+  lookback: [60,120]
+  percentile: [60,70,25]
+defaults: {intraday: true, coverage: 0.5, strike: atm, exit: ema5_touch}

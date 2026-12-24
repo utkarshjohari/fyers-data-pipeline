@@ -1,0 +1,7 @@
+frames:
+  75m: {hold: 6}
+  1D: {hold: 5}
+  1m: {gap: 0.02, hold: 750}
+grid:
+  strike: [atm,steps1]
+defaults: {monthly: true, exit: time_stop, earnings: true}

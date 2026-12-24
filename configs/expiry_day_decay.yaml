@@ -1,0 +1,8 @@
+frames:
+  1m: {}
+grid:
+  time: ['09:20','10:00','11:00','13:00']
+  strike: [atm,steps1,steps2]
+  eod: ['14:30','15:00','15:15']
+  days: [0,1]
+defaults: {intraday: true, exit: spot_alert_sl}

@@ -1,0 +1,317 @@
+from functools import lru_cache
+from hashlib import sha1
+import math
+import numpy as np
+import pandas as pd
+
+from .data_loader import read, resample, MINUTES
+from .schema_adapter import Missing, OHLC
+from .costs_and_lots import lot, size, charges, slip
+from .strategies.base import Trade
+from .strategies.ema5_bb import indicators
+
+MIN = pd.Timedelta(minutes=1)
+
+
+def regime(day):
+    return 'bank_weeklies' if str(day)[:10] < '2024-11-20' else (
+        'thursday' if str(day)[:10] < '2025-09-01' else 'tuesday')
+
+
+class Market:
+    def __init__(self, db, path, cfg, spot_only=False):
+        self.db, self.path, self.cfg = db, path, cfg
+        self.symbol = path.name
+        self.stock = self.symbol not in cfg['lots']
+        self.spot = read(db,path/'spot_1m.parquet',cfg)
+        if self.spot.empty:
+            raise Missing('NO_SPOT')
+        self.files = {}
+        if not spot_only:
+            for f in (path/'options').glob('expiry=*.parquet'):
+                self.files[pd.Timestamp(f.stem.split('=')[1]).date()] = f
+        self.calendar = np.busdaycalendar(holidays=cfg['holidays'])
+        self.frames, self.features = {}, {}
+        self.snapshot = lru_cache(512)(self._snapshot)
+        self.contract = lru_cache(64)(self._contract)
+        self.chain = lru_cache(2)(self._chain)
+        self.failures = {}
+
+    def bars(self,p):
+        tf = p['timeframe']
+        if tf not in self.frames:
+            self.frames[tf] = resample(self.spot,tf)
+        return self.frames[tf]
+
+    def indicators(self,p):
+        key = (p['timeframe'],p.get('bb_length',20),p.get('bb_std',1.5))
+        if key not in self.features:
+            self.features[key] = indicators(self.bars(p),p)
+        return self.features[key]
+
+    def dte(self,t,expiry):
+        return int(np.busday_count(t.date(),expiry,busdaycal=self.calendar))
+
+    def monthly(self,e):
+        dates = self.cfg['monthly_expiries'].get(self.symbol)
+        if dates is not None:
+            return str(e) in dates
+        return self.stock or (e+pd.Timedelta(days=7)).month != e.month
+
+    def _snapshot(self,e,prev,side):
+        df,_ = self.chain(e)
+        quotes = df.loc[prev:prev]
+        return quotes[quotes.option_type==side]
+
+    def clear(self):
+        for cache in (self.contract,self.snapshot,self.chain):
+            cache.cache_clear()
+        self.features.clear()
+        self.frames.clear()
+
+    def _contract(self,e,side,k):
+        df,_ = self.chain(e)
+        rows = df.loc[(df.option_type==side)&(df.strike==k),OHLC].dropna()
+        return {row.Index:row for row in rows.itertuples()}
+
+    def _chain(self,e):
+        if e in self.failures:
+            raise Missing(*self.failures[e])
+        try:
+            df = read(self.db,self.files[e],self.cfg,True)
+        except Exception as err:
+            self.failures[e] = (getattr(err,'code','SCHEMA_ERROR'),f'{e} {err}')
+            raise Missing(*self.failures[e]) from err
+        return df, df.reset_index().set_index(['timestamp','option_type','strike']).sort_index()
+
+    def select(self,s,p,spot):
+        mode, t = p.get('strike','atm'), s.entry
+        for e in sorted(self.files):
+            if e < t.date() or (p.get('monthly') and not self.monthly(e)):
+                continue
+            days = self.dte(t,e)
+            if (self.symbol=='BANKNIFTY' and str(e)>='2024-11-20'
+                    and not self.monthly(e)):
+                continue
+            if days < p.get('min_dte',0) or days > p.get('max_dte',9999):
+                continue
+            df, lookup = self.chain(e)
+            prev = t-MIN
+            if t not in df.index:
+                if prev in df.index:
+                    raise Missing('MISSING_OPTION_BAR',f'{e} {t}')
+                continue
+            if prev not in df.index:
+                raise Missing('MISSING_OPTION_BAR',str(prev),prev)
+            quotes = self.snapshot(e,prev,s.side)
+            if quotes.empty:
+                raise Missing('MISSING_OPTION_BAR',str(prev),prev)
+            step = self.cfg['steps'].get(self.symbol)
+            if not step:
+                diffs = np.diff(sorted(quotes.strike.unique()))
+                if not len(diffs):
+                    raise Missing('UNKNOWN_STRIKE_STEP')
+                step = min(diffs)
+            atm = math.floor(spot/step+0.5)*step
+            sign = 1 if s.side=='CE' else -1
+            if mode.startswith('delta'):
+                if 'delta' not in quotes or quotes.delta.isna().any() or quotes.empty:
+                    raise Missing('MISSING_GREEKS',str(prev))
+                target = float(mode[5:])
+                k = quotes.iloc[(quotes.delta.abs()-target).abs().argmin()].strike
+            elif mode=='alert_boundary':
+                boundary = s.alert['high' if sign==1 else 'low']
+                k = sign*step*max(math.ceil(sign*boundary/step),math.floor(sign*spot/step)+1)
+            else:
+                k = atm + sign*step*(int(mode[5:]) if mode.startswith('steps') else 0)
+            if abs(k-atm)>step*self.cfg['strike_range'] or k not in quotes.strike.values:
+                raise Missing('STRIKE_OUT_OF_RANGE',f'{e} {s.side} {k}')
+            key = (t,s.side,k)
+            if key not in lookup.index:
+                raise Missing('MISSING_OPTION_BAR',str(key))
+            return e,days,k,lookup.loc[(prev,s.side,k)],lookup
+        raise Missing('NO_ELIGIBLE_EXPIRY',str(p.get('min_dte',0)))
+
+
+def execute(m,s,p,result,stage='options',trail_at=None):
+    c,t,a = m.cfg,s.entry,s.alert
+    spot_only = stage=='spot'
+    end = p.get('eod',c['eod'])
+    if t.date()!=s.trigger.date():
+        raise Missing('MISSING_SPOT_BAR')
+    if p.get('intraday') and t.strftime('%H:%M') >= end:
+        raise Missing('AFTER_CUTOFF')
+    if t not in m.spot.index:
+        raise Missing('MISSING_SPOT_BAR')
+    entry = m.spot.at[t,'open']
+    if pd.isna(entry):
+        raise Missing('MISSING_SPOT_BAR')
+    e = days = k = delta = iv = contract = lookup = None
+    warnings = []
+    if spot_only:
+        raw = entry
+    else:
+        e,days,k,q,lookup = m.select(s,p,entry)
+        delta,iv = (None if pd.isna(q.get(x)) else float(q[x]) for x in ('delta','iv'))
+        contract = q.get('symbol')
+        if pd.isna(contract):
+            warnings.append('MISSING_CONTRACT_SYMBOL')
+            result.log(t,warnings[-1],f'{e} {k} {s.side}','warning')
+        raw = lookup.at[(t,s.side,k),'open']
+        if pd.isna(raw) or raw <= 0:
+            raise Missing('MISSING_OPTION_BAR')
+        quotes = m.contract(e,s.side,k)
+    units = lot(c,m.symbol,e or t.date())
+    if m.stock and m.symbol not in c['stock_lot_sizes']:
+        warnings.append('LOT_SIZE_DEFAULTED')
+        result.log(t,warnings[-1],'One unit per lot','warning')
+    lots = size(c,units,a['high']-a['low'],delta)
+    if lots < 1:
+        raise Missing('RISK_LIMIT')
+    qty = lots*units
+    direction = 1 if s.side=='PE' else -1
+    sign = direction if spot_only else -1
+    costs = not spot_only or c['futures_view']
+    friction = slip(c,raw) if costs else 0
+    fill = raw + sign*friction
+    if fill <= 0:
+        raise Missing('NONPOSITIVE_FILL')
+    stop = s.stop
+    risk = abs(entry-stop) if stop is not None else None
+    mode = p.get('exit','time_stop')
+    limit = p.get('hold',6)*MINUTES[p['timeframe']] if (
+        mode=='time_stop' or not p.get('intraday')) else None
+    target = None
+    if mode.startswith('r') and risk:
+        target = entry + direction*risk*float(mode[1:])
+    if mode in ('ema5_touch','bb_mid_touch'):
+        target = a['ema5' if mode=='ema5_touch' else 'mid']
+    credit = fill*(1-float(mode[6:])) if mode.startswith('credit') else None
+    hard = fill*p.get('hard_sl',c['hard_sl'])
+    pending = None
+    delay = 0
+    previous = None
+    decay = {}
+    start = m.spot.index.get_loc(t)
+    for i,b in enumerate(m.spot.iloc[start:start+(limit or 375)+c['grace']+2].itertuples()):
+        now = b.Index
+        if previous is not None and now != previous+MIN:
+            if (previous.strftime('%H:%M')!='15:29' or now.strftime('%H:%M')!='09:15'
+                    or m.dte(previous,now.date())!=1):
+                raise Missing('MISSING_SPOT_BAR',str(previous),previous+MIN)
+        previous = now
+        if any(pd.isna(x) for x in (b.open,b.high,b.low,b.close)):
+            raise Missing('MISSING_SPOT_BAR',str(now),now)
+        clock = now.strftime('%H:%M')
+        if e and now.date()>e:
+            raise Missing('missing_data_exit',str(e),now)
+        if not pending:
+            if e and m.stock and m.dte(now,e)<=c['physical_guard']:
+                pending = 'pre_expiry_exit'
+            elif clock>=end and (p.get('intraday') or now.date()==e):
+                pending = 'eod'
+            elif limit and i>=limit:
+                pending = 'time_stop'
+        if (not pending and stop is not None and p.get('stop_mode')!='close'
+                and direction*(b.open-stop)<=0):
+            pending = 'spot_alert_sl'
+        if not spot_only:
+            key = (now,s.side,k)
+            opt = quotes.get(now)
+            if opt is None:
+                if not pending and stop is not None:
+                    extreme = b.low if direction==1 else b.high
+                    if direction*((b.close if p.get('stop_mode')=='close' else extreme)-stop)<=0:
+                        pending = 'spot_alert_sl'
+                if pending and delay<c['grace']:
+                    delay += 1
+                    continue
+                raise Missing('missing_data_exit' if pending else 'MISSING_OPTION_BAR',str(key),now)
+            if i%60==0:
+                decay[str(i//60)] = float(opt.open)
+        out_spot = b.open
+        out = b.open if spot_only else opt.open
+        if pending:
+            if delay:
+                warnings.append('DELAYED_EXIT_BAR')
+                result.log(now,warnings[-1],str(delay),'warning')
+            break
+        if trail_at is not None and now>trail_at:
+            hard = min(hard,fill)
+        adverse,favorable = (b.low,b.high) if direction==1 else (b.high,b.low)
+        if not spot_only and opt.high>=hard:
+            out = max(opt.open,hard)
+            pending = 'option_hard_sl'
+            break
+        close_sl = p.get('stop_mode')=='close'
+        test = b.close if close_sl else adverse
+        if stop is not None and direction*(test-stop)<=0:
+            pending = 'spot_alert_sl'
+            if close_sl or (not spot_only and direction*(b.open-stop)>0):
+                continue
+            out_spot = b.open if direction*(b.open-stop)<=0 else stop
+            if spot_only:
+                out = out_spot
+            break
+        if target is not None and direction*(favorable-target)>=0:
+            pending = mode
+            if not spot_only and direction*(b.open-target)<0:
+                continue
+            out_spot = b.open if direction*(b.open-target)>=0 else target
+            if spot_only:
+                out = out_spot
+            break
+        if not spot_only and credit and opt.low<=credit:
+            pending,out = 'credit_target',min(opt.open,credit)
+            break
+        if p.get('breakeven') and risk and direction*(favorable-entry)>=risk:
+            stop = entry
+    else:
+        raise Missing('missing_data_exit','End of history',previous)
+    exit_slip = slip(c,out) if costs else 0
+    exit_fill = out-sign*exit_slip
+    pts = sign*(exit_fill-fill)
+    gross = pts*qty
+    sell,buy = (fill,exit_fill) if sign<0 else (exit_fill,fill)
+    fees = charges(c,sell*qty,buy*qty,t if sign<0 else now,spot_only)
+    if not costs:
+        fees = dict.fromkeys(fees,0.)
+    net = gross-fees['total_charges_inr']
+    ident = f'{result.strategy}/{result.config_id}/{m.symbol}/{stage}/{t}/{s.side}'
+    return Trade(dict(trade_id=sha1(ident.encode()).hexdigest()[:20],strategy=result.strategy,
+        config_id=result.config_id,symbol=m.symbol,direction=s.side,stage=stage,expiry_date=e,
+        dte_at_entry=days,timeframe=p['timeframe'],alert_streak_len=s.streak,
+        alert_bar_start_ist=a.get('bar_start_ts'),alert_bar_close_ist=a.get('bar_close_ts'),
+        alert_high=a['high'],alert_low=a['low'],alert_ema5=a.get('ema5'),
+        alert_bb_upper=a.get('upper'),alert_bb_lower=a.get('lower'),
+        bb_length=p.get('bb_length',20),bb_std=p.get('bb_std',1.5),
+        trigger_bar_ts_ist=s.trigger,entry_ts_ist=t,entry_spot=entry,entry_contract_symbol=contract,
+        entry_strike=k,entry_option_type=None if spot_only else s.side,entry_delta=delta,
+        entry_iv=iv,entry_option_price_raw=None if spot_only else raw,entry_slippage=friction,
+        entry_fill_price=fill,exit_ts_ist=now,exit_spot=out_spot,
+        exit_option_price_raw=None if spot_only else out,exit_slippage=exit_slip,
+        exit_fill_price=exit_fill,exit_reason=pending,lot_size=units,num_lots=lots,
+        gross_pnl_pts=pts,gross_pnl_inr=gross,net_pnl_inr=net,net_pnl_pts=net/qty,
+        net_pct=100*net/(fill*qty),single_lot_inr=net/lots,
+        r_multiple_realized=pts/risk if risk else None,bars_held=i/MINUTES[p['timeframe']],
+        minutes_held=i,cost_regime=c['cost_regime'],expiry_regime=regime(t),
+        data_warnings=','.join(warnings),hourly_premiums=str(decay),
+        clearance_mode=p.get('clearance_mode','wick'),strike_mode=p.get('strike','atm'),
+        trail_at=trail_at,hard_sl_multiple=p.get('hard_sl',c['hard_sl']),exit_mode=mode,**fees))
+
+
+def simulate(m,source,p,result,stage='options'):
+    for event in source(m,p,result):
+        legs = event if isinstance(event,tuple) else (event,)
+        try:
+            trades = [execute(m,s,p,result,stage).fields for s in legs]
+            if len(legs)==2 and p.get('trail_other'):
+                first = min(range(2),key=lambda i:trades[i]['exit_ts_ist'])
+                if trades[first]['exit_reason']=='option_hard_sl':
+                    j = 1-first
+                    trades[j] = execute(m,legs[j],p,result,stage,trades[first]['exit_ts_ist']).fields
+            result.trades.extend(trades)
+            result.busy = max(r['exit_ts_ist'] for r in trades)
+        except Missing as err:
+            result.log(err.ts or legs[0].entry,err.code,f'{stage} {err}')
+    return result

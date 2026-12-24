@@ -1,0 +1,19 @@
+defaults:
+  bb_std: 1.5
+  clearance_mode: wick
+  cancel_on_ema5_close: true
+  max_bars_before_cancel: 3
+  max_width: null
+  stop_mode: touch
+  benchmark: true
+frames:
+  5m: {intraday: true, min_dte: 0}
+  15m: {intraday: true, min_dte: 0}
+  60m: {min_dte: 3, hold: 6}
+  75m: {min_dte: 3, hold: 6}
+  1D: {min_dte: 10, monthly: true, hold: 5}
+grid:
+  bb_length: [10, 20, 30]
+  strike: [atm, steps1, steps2, delta0.30, alert_boundary]
+  exit: [spot_alert_sl, ema5_touch, bb_mid_touch, r1.5, r2, r3, credit0.5, credit0.6, time_stop]
+  stop_mode: [touch, close]

@@ -1,0 +1,70 @@
+duckdb:
+  memory_limit: 10GB
+  threads: 4
+  temp_directory: /mnt/data/duckdb_tmp
+  max_temp_directory_size: 40GB
+aliases:
+  timestamp: [ts, datetime, date, time]
+  open_interest: [oi]
+  iv: [implied_volatility]
+  symbol: [contract, ticker]
+  strike: [strike_price]
+  option_type: [right, type]
+  open: [o]
+  high: [h]
+  low: [l]
+  close: [c]
+  volume: [v]
+  delta: []
+  gamma: []
+  theta: []
+  vega: []
+epoch_unit: s
+holidays: []
+monthly_expiries: {}
+steps: {NIFTY50: 50, BANKNIFTY: 100}
+cost_regime: current_2026
+broker: fyers_standard
+brokers: {fyers_standard: 20, fyers_prime_api: 10, fyers_prime_web: 15, zerodha: 20}
+stt:
+  # options sell, futures sell, exercise
+  '1900-01-01': [0.000625, 0.000125, 0.00125] # verified: false
+  '2024-10-01': [0.001, 0.0002, 0.00125]
+  '2026-04-01': [0.0015, 0.0005, 0.0015]
+exchange: [0.000355299, 0.000018299]
+ipft: 0.000000001
+sebi: 0.000001
+stamp: [0.00003, 0.00002]
+gst: 0.18
+slippage: base
+presets:
+  low: {fraction: 0.0025, floor: 0.1}
+  base: {fraction: 0.005, floor: 0.25}
+  harsh: {fraction: 0.01, floor: 0.5}
+lots:
+  NIFTY50:
+    '1900-01-01': 50 # verified: false
+    '2024-04-26': 25
+    '2024-11-20': 75
+    '2026-01-06': 65
+  BANKNIFTY:
+    '1900-01-01': 25 # verified: false
+    '2023-07-27': 15
+    '2024-11-20': 30
+    '2025-07-31': 35
+    '2026-01-27': 30
+stock_lot_sizes: {}
+sizing: fixed_lots
+fixed_lots: 1
+max_lots: 10
+target_risk_inr: 5000
+fallback_delta: 0.5
+grace: 5
+physical_guard: 4
+hard_sl: 3
+eod: '15:15'
+is_end_date: null
+capital: 1000000
+annual_days: 252
+futures_view: false
+strike_range: 5

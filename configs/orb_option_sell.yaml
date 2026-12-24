@@ -1,0 +1,8 @@
+frames:
+  15m: {}
+  30m: {}
+  60m: {}
+grid:
+  stop: [midpoint, opposite]
+  max_trades: [1,2]
+defaults: {intraday: true, strike: atm, exit: spot_alert_sl}
