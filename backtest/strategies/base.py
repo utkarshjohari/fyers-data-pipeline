@@ -11,6 +11,7 @@ class Signal:
     stop: float | None
     alert: dict
     streak: int = 0
+    required_dte: int | None = None
 
 
 @dataclass

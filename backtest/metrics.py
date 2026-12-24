@@ -5,15 +5,24 @@ import pandas as pd
 FEES = ['brokerage','stt','exchange_txn','ipft','sebi','stamp_duty','gst','total_charges']
 
 
-def metrics(df,dates,c,skips=()):
+def metrics(df,dates,c,skips=(),launched=None,symbol_days=None):
+    dates = set(dates)
+    if not df.empty:
+        dates.update(df.exit_ts_ist.dt.date)
+    dates = sorted(dates)
+    if launched is None:
+        launched = df.config_id.nunique() if len(df) else 0
     counts = Counter(s.reason for s in skips if s.severity=='skip')
-    out = dict(trades=len(df),skipped=sum(counts.values()),top_skip=counts.most_common(1)[0][0] if counts else '')
+    out = dict(universe_days=len(dates),launched_variants=launched,trades=len(df),skipped=sum(counts.values()),top_skip=counts.most_common(1)[0][0] if counts else '')
     if df.empty:
-        return out
+        return out | dict(exposure_pct=0.,net_pnl_inr=0., max_drawdown_inr=0., max_drawdown_pct=0., sharpe=np.nan)
     df = df.sort_values('exit_ts_ist')
     net = df.net_pnl_inr
     win,loss = net[net>0],net[net<0]
+    # Splits are assigned by entry. Retain exits beyond the split boundary.
     daily = net.groupby(df.exit_ts_ist.dt.date).sum().reindex(dates,fill_value=0.)
+    # Untraded launched variants hold cash.
+    daily /= launched
     equity = c['capital']+daily.cumsum()
     peak = equity.cummax().clip(lower=c['capital'])
     losses = net.lt(0)
@@ -27,7 +36,11 @@ def metrics(df,dates,c,skips=()):
             elif r.exit_ts_ist>last:
                 exposure += min(r.minutes_held,(r.exit_ts_ist-last).total_seconds()/60)
             last = max(last,r.exit_ts_ist) if last else r.exit_ts_ist
-    capacity = len(df[['config_id','symbol']].drop_duplicates())*len(dates)*375
+    if symbol_days is None:
+        capacity = df.symbol.nunique()*len(dates)*375*launched
+    else:
+        exits = {s:set(group.exit_ts_ist.dt.date) for s,group in df.groupby('symbol')}
+        capacity = 375*launched*sum(len(days | exits.get(s,set())) for s,days in symbol_days.items())
     totals = {col:df[col].sum() for col in ['gross_pnl_pts','gross_pnl_inr','net_pnl_pts',
               'net_pnl_inr','single_lot_inr',*[k+'_inr' for k in FEES]]}
     return out | totals | dict(win_pct=100*(net>0).mean(),avg_win=win.mean(),avg_loss=loss.mean(),
@@ -60,5 +73,8 @@ def plateau(scores,axes):
         if len(neighbors)>=2 and pd.notna(row.sharpe):
             med = np.median(neighbors)
             scores.at[i,'neighbor_median'] = med
-            scores.at[i,'flag'] = 'FRAGILE SPIKE' if row.sharpe>max(0,2*med) else 'PLATEAU'
+            if med <= 0 or row.sharpe <= 0:
+                scores.at[i,'flag'] = 'UNPROFITABLE'
+            else:
+                scores.at[i,'flag'] = 'FRAGILE SPIKE' if row.sharpe>2*med else 'PLATEAU'
     return scores.sort_values(['neighbor_median','sharpe'],ascending=False)

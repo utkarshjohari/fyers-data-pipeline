@@ -3,12 +3,13 @@ from ..options_engine import MIN
 
 
 def signals(m,p,result):
-    for start,a in m.bars(p).iterrows():
-        if start.strftime('%H:%M')!='09:15':
-            continue
-        if a.is_partial_bar:
+    bars = m.bars(p)
+    for day in m.spot.index.normalize().unique():
+        start = day + 555*MIN
+        if start not in bars.index or bars.at[start,'is_partial_bar']:
             result.log(start,'MISSING_OPENING_RANGE')
             continue
+        a = bars.loc[start]
         count = 0
         for b in m.spot.loc[a.bar_close_ts:start+360*MIN].itertuples():
             if result.busy is not None and b.Index<=result.busy:

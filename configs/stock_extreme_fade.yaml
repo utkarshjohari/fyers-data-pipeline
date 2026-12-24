@@ -4,4 +4,9 @@ frames:
   1m: {gap: 0.02, hold: 750}
 grid:
   strike: [atm,steps1]
-defaults: {monthly: true, exit: time_stop, earnings: true}
+defaults:
+  monthly: true
+  exit: time_stop
+  earnings: true
+  earnings_blackout_pre_sessions: 1
+  earnings_blackout_post_sessions: 1

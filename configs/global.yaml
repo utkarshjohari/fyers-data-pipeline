@@ -15,6 +15,7 @@ aliases:
   low: [l]
   close: [c]
   volume: [v]
+  lot_size: [market_lot, lotsize]
   delta: []
   gamma: []
   theta: []
@@ -22,6 +23,9 @@ aliases:
 epoch_unit: s
 holidays: []
 monthly_expiries: {}
+# Symbol -> list of YYYY-MM months certified complete by ingestion metadata.
+complete_expiry_months: {}
+random_max_attempts: 15
 steps: {NIFTY50: 50, BANKNIFTY: 100}
 cost_regime: current_2026
 broker: fyers_standard
@@ -31,8 +35,15 @@ stt:
   '1900-01-01': [0.000625, 0.000125, 0.00125] # verified: false
   '2024-10-01': [0.001, 0.0002, 0.00125]
   '2026-04-01': [0.0015, 0.0005, 0.0015]
-exchange: [0.000355299, 0.000018299]
-ipft: 0.000000001
+# Options, futures. Before True-to-Label the exchange used volume slabs.
+# The first row approximates retail broker pass-through. IPFT is separate.
+exchange:
+  '1900-01-01': [0.000495, 0.0000188]
+  '2024-10-01': [0.0003503, 0.0000173]
+  '2026-03-01': [0.000355299, 0.000018299]
+ipft:
+  '1900-01-01': [0.000005, 0.000001]
+  '2026-03-01': [0.000000001, 0.000000001]
 sebi: 0.000001
 stamp: [0.00003, 0.00002]
 gst: 0.18
@@ -41,18 +52,20 @@ presets:
   low: {fraction: 0.0025, floor: 0.1}
   base: {fraction: 0.005, floor: 0.25}
   harsh: {fraction: 0.01, floor: 0.5}
+# Inclusive contract expiries. Revisions to existing quarterly contracts
+# use the first trading date AFTER the EOD change.
 lots:
   NIFTY50:
-    '1900-01-01': 50 # verified: false
-    '2024-04-26': 25
-    '2024-11-20': 75
-    '2026-01-06': 65
+    weekly: {'1900-01-01': 50, '2024-04-26': 25, '2025-01-02': 75, '2026-01-06': 65}
+    monthly: {'1900-01-01': 50, '2024-04-26': 25, '2025-02-27': 75, '2026-01-27': 65}
+    revisions:
+      - {from_expiry: '2025-03-01', effective: '2024-12-27', prior: 25}
+      - {from_expiry: '2026-03-01', effective: '2025-12-31', prior: 75}
   BANKNIFTY:
-    '1900-01-01': 25 # verified: false
-    '2023-07-27': 15
-    '2024-11-20': 30
-    '2025-07-31': 35
-    '2026-01-27': 30
+    monthly: {'1900-01-01': 25, '2023-07-27': 15, '2025-02-26': 30, '2025-07-31': 35, '2026-01-27': 30}
+    revisions:
+      - {from_expiry: '2025-03-01', effective: '2024-12-25', prior: 15}
+      - {from_expiry: '2026-03-01', effective: '2025-12-31', prior: 35}
 stock_lot_sizes: {}
 sizing: fixed_lots
 fixed_lots: 1
@@ -68,3 +81,8 @@ capital: 1000000
 annual_days: 252
 futures_view: false
 strike_range: 5
+# Shorter frames and opening ranges require complete coverage.
+min_bar_coverage: 0.90
+# Consecutive missing minutes within observed sessions. Whole absent dates
+# are calendar warnings because holidays may be absent from holidays above.
+max_spot_gap_minutes: 5

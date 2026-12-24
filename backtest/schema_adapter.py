@@ -1,15 +1,23 @@
+import logging
 import pandas as pd
 
 TZ = 'Asia/Kolkata'
 OHLC = ['open', 'high', 'low', 'close']
 OPTION = ['strike', 'option_type']
-OPTIONAL = ['volume', 'open_interest', 'iv', 'delta', 'gamma', 'theta', 'vega', 'symbol']
+OPTIONAL = ['volume', 'open_interest', 'iv', 'delta', 'gamma', 'theta', 'vega', 'lot_size', 'symbol']
 
 
 class Missing(ValueError):
     def __init__(self, code, detail='', ts=None):
         self.code, self.ts = code, ts
         super().__init__(detail or code)
+
+
+def regular_session(frame):
+    kept = frame.between_time('09:15', '15:30', inclusive='left')
+    if len(frame) != len(kept):
+        logging.warning('OUT_OF_SESSION_DROPPED count=%d', len(frame)-len(kept))
+    return kept
 
 
 def adapt(df, cfg, options=False):
@@ -39,13 +47,22 @@ def adapt(df, cfg, options=False):
         raise Missing('INVALID_TIMESTAMP')
     for col in OHLC + ['strike', *OPTIONAL[:-1]]:
         if col in df:
-            df[col] = pd.to_numeric(df[col], errors='coerce').replace([float('inf'), -float('inf')], None)
+            df[col] = pd.to_numeric(df[col], errors='coerce').replace([float('inf'), -float('inf')], float('nan'))
     if options:
         df['option_type'] = df.option_type.str.upper().replace({'CALL':'CE','PUT':'PE','C':'CE','P':'PE'})
         if not df.option_type.isin(['CE','PE']).all() or df.strike.isna().any():
             raise Missing('INVALID_CONTRACT')
-    if df.duplicated(keys).any():
-        raise Missing('DUPLICATE_BAR')
+
+    return regular_session(df.set_index('timestamp').sort_index())
+
+
+def validate_prices(df, options=False):
     bad = (df.high < df[OHLC].max(axis=1)) | (df.low > df[OHLC].min(axis=1)) | (df.low < 0)
+    bad |= df[OHLC].isna().any(axis=1)
+    if options or 'option_type' in df:
+        nonpositive = df[OHLC].le(0).any(axis=1)
+        if nonpositive.any():
+            logging.warning('CORRUPT_ZERO_EXIT invalid option OHLC count=%d', nonpositive.sum())
+        bad |= nonpositive
     df.loc[bad, OHLC] = float('nan')
-    return df.set_index('timestamp').sort_index().between_time('09:15','15:30', inclusive='left')
+    return df

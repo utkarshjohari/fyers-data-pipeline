@@ -1,4 +1,6 @@
 from enum import Enum, auto
+from types import SimpleNamespace
+import numpy as np
 import pandas as pd
 from .base import Signal
 
@@ -10,7 +12,7 @@ class State(Enum):
 
 
 def indicators(bars, p):
-    df = bars.loc[~bars.is_partial_bar].copy()
+    df = bars.loc[bars.is_valid_bar].copy()
     df['ema5'] = df.close.ewm(span=5, adjust=False).mean()
     window = df.close.rolling(p.get('bb_length',20))
     df['mid'] = window.mean()
@@ -30,6 +32,8 @@ class Machine:
         self.age = self.streak = 0
 
     def complete(self, bar):
+        if not bar.get('is_valid_bar', not bar.get('is_partial_bar', False)):
+            return
         close = bar['close']
         wick = self.p.get('clearance_mode','wick') == 'wick'
         bear = (bar['low'] if wick else close) > max(bar['upper'],bar['ema5'])
@@ -50,7 +54,7 @@ class Machine:
 
     def trigger(self, t, row):
         a = self.active_alert
-        if not a or t <= a['bar_close_ts']:
+        if not a or t < a['bar_close_ts']:
             return
         bear = self.state == State.BEAR_ARMED
         level = a['low'] if bear else a['high']
@@ -65,17 +69,31 @@ class Machine:
 def signals(m,p,result):
     machine = Machine(p)
     bars = m.indicators(p)
-    for bar in m.bars(p).itertuples():
+    valid = iter(bars.itertuples(index=False))
+    last_day = None
+    frames = m.bars(p)
+    index = m.spot.index
+    starts = index.searchsorted(frames.index)
+    ends = index.searchsorted(frames.bar_close_ts)
+    lows, highs, opens = (m.spot[k].to_numpy() for k in ('low','high','open'))
+    for bar, start, end in zip(frames.itertuples(), starts, ends):
+        if p.get('intraday') and bar.Index.date() != last_day:
+            machine.reset()
+        last_day = bar.Index.date()
         if machine.active_alert:
-            for row in m.spot.loc[bar.Index:bar.bar_close_ts-pd.Timedelta(minutes=1)].itertuples():
-                sig = machine.trigger(row.Index,row)
+            alert = machine.active_alert
+            broken = (lows[start:end] < alert['low'] if machine.state == State.BEAR_ARMED
+                      else highs[start:end] > alert['high'])
+            hits = np.flatnonzero(broken)
+            if hits.size:
+                i = start + hits[0]
+                row = SimpleNamespace(open=opens[i], low=lows[i], high=highs[i])
+                sig = machine.trigger(index[i], row)
                 if sig:
                     yield sig
-                    break
-        if bar.is_partial_bar:
-            machine.reset()
-            continue
-        if result.busy is None or bar.bar_close_ts > result.busy:
-            machine.complete(bars.loc[bar.Index].to_dict())
+        if bar.is_valid_bar:
+            completed = next(valid)
+            if result.busy is None or bar.bar_close_ts > result.busy:
+                machine.complete(completed._asdict())
         if p.get('intraday') and bar.bar_close_ts.hour == 15 and bar.bar_close_ts.minute >= 15:
             machine.reset()

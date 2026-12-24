@@ -23,15 +23,14 @@ def signals(m,p,result):
                 for expiry in sorted(m.files):
                     if expiry<t.date():
                         continue
-                    df,_ = m.chain(expiry)
-                    if t-MIN not in df.index:
+                    rows = m.subset(expiry,'timestamp',t-MIN)
+                    if rows.empty:
                         continue
-                    if 'iv' not in df:
+                    if 'iv' not in rows:
                         break
-                    rows = df.loc[t-MIN:t-MIN]
                     price = m.spot.at[t-MIN,'close']
                     atm = rows[(rows.strike-price).abs()==(rows.strike-price).abs().min()]
-                    if atm.iv.notna().all():
+                    if not atm.empty and atm.iv.gt(0).all():
                         values[t] = atm.iv.mean()
                     break
             current = values[s.entry]

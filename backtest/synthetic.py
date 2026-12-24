@@ -3,9 +3,9 @@ import pandas as pd
 from .schema_adapter import TZ
 
 
-def generate(root,seed=42,days=8,symbols=('NIFTY50','BANKNIFTY','DEMO')):
+def generate(root,seed=42,days=8,symbols=('NIFTY50','BANKNIFTY','DEMO'), spot_only=False, start='2025-08-21'):
     rng = np.random.default_rng(seed)
-    dates = pd.bdate_range('2025-08-21', periods=days,tz=TZ)
+    dates = pd.bdate_range(start, periods=days,tz=TZ)
     for symbol in symbols:
         path = root/symbol if symbol!='DEMO' else root/'stocks'/symbol
         (path/'options').mkdir(parents=True)
@@ -21,6 +21,8 @@ def generate(root,seed=42,days=8,symbols=('NIFTY50','BANKNIFTY','DEMO')):
                                             close=y+.2,volume=100)))
         spot = pd.concat(frames,ignore_index=True)
         spot.to_parquet(path/'spot_1m.parquet',compression='zstd')
+        if spot_only:
+            continue
         expiries = (['2025-08-28','2025-09-02','2025-09-09'] if symbol=='NIFTY50'
                     else ['2025-08-28','2025-09-30'])
         for expiry in expiries:
@@ -28,7 +30,8 @@ def generate(root,seed=42,days=8,symbols=('NIFTY50','BANKNIFTY','DEMO')):
             if z.empty:
                 continue
             legs = []
-            for offset in range(-5,6):
+            radius = 9 if symbol == 'DEMO' else 5
+            for offset in range(-radius,radius+1):
                 strike = np.floor(z.open/step+.5)*step+step*offset
                 for side,sign in [('CE',1),('PE',-1)]:
                     diff = sign*(z.open-strike)

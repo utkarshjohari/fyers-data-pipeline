@@ -1,4 +1,6 @@
 import argparse
+from collections import Counter
+from dataclasses import replace
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -9,7 +11,7 @@ import traceback
 import pandas as pd
 
 from .config_loader import load,variants,ROOT
-from .data_loader import session,diagnose
+from .data_loader import session,diagnose,option_dates
 from .schema_adapter import Missing
 from .options_engine import Market,execute,simulate,MIN
 from .strategies import (ema5_bb,short_strangle,orb_option_sell,iv_regime_mr,
@@ -38,35 +40,67 @@ def smoke(name,cfg):
     return cfg
 
 
-def benchmark(m,r,p,seed):
+def benchmark(m,r,p,seed,max_attempts=None):
+    limit = max_attempts if max_attempts is not None else m.cfg.get('random_max_attempts',15)
     for row in list(r.trades):
         t = row['entry_ts_ist']
         rng = random.Random(f"{seed}/{row['trade_id']}")
-        offsets = list(range(1,30-t.minute%30))
+        cutoff = p.get('eod',m.cfg['eod']) if p.get('intraday') else '15:30'
+        offsets = [i for i in range(-(t.minute%30),30-t.minute%30)
+                   if i and '09:15' <= (t+i*MIN).strftime('%H:%M') < cutoff]
         rng.shuffle(offsets)
-        for offset in offsets[:1]:
+        failures = Counter()
+        delta = row['entry_delta']
+        if pd.isna(delta):
+            failures['MISSING_GREEKS'] += 1
+            offsets = []
+        for offset in offsets[:limit]:
             u = t+offset*MIN
-            if u not in m.spot.index or row['entry_delta'] is None:
+            if u not in m.spot.index:
+                failures['MISSING_SPOT_BAR'] += 1
                 continue
-            a = dict(high=row['alert_high'],low=row['alert_low'],ema5=row['alert_ema5'],
-                     mid=(row['alert_bb_upper']+row['alert_bb_lower'])/2)
-            s = Signal(u,u,row['direction'],a['high' if row['direction']=='CE' else 'low'],a)
-            params = p|dict(strike='delta'+str(abs(row['entry_delta'])))
+            price = m.spot.at[u,'open']
+            shift = price-row['entry_spot']
+            a = dict(high=row['alert_high']+shift,low=row['alert_low']+shift)
+            side = row['direction']
+            distance = abs(row['entry_spot']-row['initial_spot_stop'])
+            stop = price + (distance if side=='CE' else -distance)
+            if pd.isna(price) or pd.isna(distance) or not distance or stop <= 0:
+                failures['INVALID_STOP'] += 1
+                continue
+            signal = Signal(u,u,side,stop,a)
+            params = p|dict(strike='delta'+str(abs(delta)))
+            trial = replace(r,trades=[],skips=[])
             try:
-                e,_,_,q,_ = m.select(s,params,m.spot.at[u,'open'])
-                if e!=row['expiry_date'] or abs(q.delta-row['entry_delta'])>.05:
+                e,_,_,q,_ = m.select(signal,params,price,trial)
+                if e!=row['expiry_date'] or abs(q.delta-delta)>.05:
+                    failures['EXPIRY_OR_DELTA'] += 1
                     continue
-                control = execute(m,s,params,r,'random').fields
-                control['matched_id'] = row['trade_id']
-                control['trade_id'] += '-'+row['trade_id']
-                control['alert_ema5'] = None
-                r.trades.append(control)
-                break
+                trial.skips.clear()
+                control = execute(m,signal,params,trial,'random').fields
             except Missing as err:
-                r.log(err.ts or u,err.code,'random '+str(err))
-                break
+                failures[err.code] += 1
+                continue
+            control['matched_id'] = row['trade_id']
+            control['trade_id'] += '-'+row['trade_id']
+            r.trades.append(control)
+            r.skips.extend(trial.skips)
+            break
         else:
-            r.log(t,'MISSING_GREEKS' if row['entry_delta'] is None else 'NO_RANDOM_MATCH','random')
+            detail = ', '.join(f'{k}={v}' for k,v in sorted(failures.items()))
+            r.log(t,'NO_RANDOM_MATCH',detail)
+
+
+def spot_gaps(m):
+    for day,group in m.spot.groupby(m.spot.index.normalize()):
+        valid = group.dropna(subset=['open','high','low','close'])
+        if len(valid)==375:
+            continue
+        expected = pd.date_range(day+555*MIN,periods=375,freq='min')
+        missing = expected.difference(valid.index)
+        yield dict(symbol=m.symbol,date=day.date(),reason='MISSING_SPOT_MINUTES',
+                   present_minutes=len(valid),missing_minutes=len(missing),
+                   first_missing_ts=missing[0],last_missing_ts=missing[-1])
 
 
 def audit(path,name,df,markets,seed):
@@ -129,12 +163,20 @@ def run(args,root,path,c,db):
     summaries,events,frames = [],[],{}
     ranks = None
     all_dates = set()
+    coverage = {'spot':{},'options':{}}
+    health = []
     markets = Markets(db,buckets,c,args.mode=="stage0")
     failures = {}
     for bucket in buckets:
         try:
             m = markets[bucket.name]
-            all_dates.update(m.spot.index.normalize().unique().date)
+            sessions = set(m.spot.index.normalize().unique().date)
+            all_dates.update(sessions)
+            sessions = set(m.spot.dropna(subset=['open','high','low','close']).index.normalize().unique().date)
+            coverage['spot'][m.symbol] = sessions
+            if not args.audit_only:
+                health.extend(spot_gaps(m))
+                coverage['options'][m.symbol] = sessions & option_dates(db,m.files.values(),c)
         except Exception as err:
             failures[bucket.name] = err
     dates = sorted(all_dates)
@@ -155,6 +197,8 @@ def run(args,root,path,c,db):
             cfg['grid'].pop('strike',None)
             cfg['grid']['exit'] = [v for v in cfg['grid']['exit'] if not v.startswith('credit')]
             configs = {f'{name}-{i:04}':p for i,p in enumerate(variants(cfg))}
+        eligible = set()
+        launched = {'spot':set(),'options':set(),'random':set()}
         strategies = []
         skips = []
         for bucket in buckets:
@@ -166,14 +210,7 @@ def run(args,root,path,c,db):
                 skips.append(SkipRecord(getattr(err,'code','SCHEMA_ERROR'),bucket.name,None,name,'all',str(err)))
                 continue
             m = markets[bucket.name]
-            gaps = m.spot[~m.spot[['open','high','low','close']].notna().all(axis=1)]
-            for ts in gaps.index:
-                skips.append(SkipRecord('MISSING_SPOT_BAR',m.symbol,ts,name,'all','Null or invalid OHLC'))
-            for day,group in m.spot.groupby(m.spot.index.normalize()):
-                if len(group)<375:
-                    expected = pd.date_range(day+555*MIN,periods=375,freq='min')
-                    for missing in expected.difference(group.index):
-                        skips.append(SkipRecord('MISSING_SPOT_BAR',m.symbol,missing,name,'all','Absent minute'))
+            eligible.add(m.symbol)
             if args.mode!='stage0' and not m.files:
                 skips.append(SkipRecord('NO_OPTION_FILES',m.symbol,m.spot.index[0],name,'all','No expiries'))
             spot_seen = set()
@@ -185,9 +222,12 @@ def run(args,root,path,c,db):
                         if signature in spot_seen or p.get('exit','').startswith('credit'):
                             continue
                         spot_seen.add(signature)
+                    launched[stage].add(key)
+                    if stage=='options' and p.get('benchmark'):
+                        launched['random'].add(key)
                     result = StrategyResult(name,m.symbol,key)
                     try:
-                        simulate(m,MODULES[name].signals,p,result,stage)
+                        simulate(m,MODULES[name].signals,p.copy(),result,stage)
                         if stage=='options' and p.get('benchmark'):
                             benchmark(m,result,p,args.seed)
                     except Missing as err:
@@ -204,7 +244,8 @@ def run(args,root,path,c,db):
         del strategies
         if len(df):
             df['is_oos'] = df.entry_ts_ist.dt.strftime('%Y-%m-%d')>c['split']
-        score,log,rank = report(path,name,df,skips,configs,cfg['grid'],dates,c)
+        active = {stage:{s:days[s] for s in eligible} for stage,days in coverage.items()}
+        score,log,rank = report(path,name,df,skips,configs,cfg['grid'],dates,c,active,launched)
         if name=='ema5_bb':
             ranks = rank
         if name in ('ema5_bb','short_strangle'):
@@ -214,7 +255,7 @@ def run(args,root,path,c,db):
         events.append(log)
         audit(path,name,df,markets,args.seed)
     if not args.audit_only:
-        finish(path,summaries,events,frames,ranks,c)
+        finish(path,summaries,events,frames,ranks,c,health)
 
 
 def main():
@@ -245,7 +286,7 @@ def main():
         root = Path(tmp) if synthetic else ROOT/'data'
         if synthetic:
             cfg['duckdb']['temp_directory'] = str(root/'spill')
-            generate(root,args.seed)
+            generate(root,args.seed,days=10)
         with session(cfg) as db:
             run(args,root,path,cfg,db)
     if args.mode!='check-schema':

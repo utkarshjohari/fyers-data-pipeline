@@ -14,5 +14,5 @@ class Costs(unittest.TestCase):
 
     def test_lots(self):
         c = load()
-        assert [lot(c,'NIFTY50',d) for d in ['2025-12-30','2026-01-06','2026-01-27']]==[75,65,65]
-        assert [lot(c,'BANKNIFTY',d) for d in ['2025-06-26','2025-07-31','2026-01-27']]==[30,35,30]
+        assert [lot(c,'NIFTY50',d,is_monthly=d!='2026-01-06') for d in ['2025-12-30','2026-01-06','2026-01-27']]==[75,65,65]
+        assert [lot(c,'BANKNIFTY',d,is_monthly=True) for d in ['2025-06-26','2025-07-31','2026-01-27']]==[30,35,30]
