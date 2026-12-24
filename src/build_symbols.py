@@ -19,12 +19,17 @@ def main():
 
     count = 0
     for row in reader:
-        ticker = row["Symbol"].strip()
+        ticker = (row.get("Symbol") or "").strip()
+        if not ticker or ticker in symbols:
+            raise SystemExit("Invalid CSV: blank, duplicate, or reserved ticker.")
         symbols[ticker] = {
             "fyers": f"NSE:{ticker}-EQ",
             "bucket": f"stocks/{ticker}",
         }
         count += 1
+
+    if count != 50:
+        raise SystemExit(f"Expected 50 unique stock tickers, received {count}.")
 
     out_path = config.ROOT_DIR / "symbols.json"
     with open(out_path, "w") as f:

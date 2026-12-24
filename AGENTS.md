@@ -32,7 +32,7 @@ Run `python src/dry_run.py` for an offline smoke test. Check the selected strike
 
 ## Commits and Pull Requests
 
-The history contains only the initial commit. Use a short, descriptive subject such as `Handle missing spot candles during strike selection`. In pull requests, explain the change, link relevant issues, report checks run, and flag any changes to output schemas or checkpoint compatibility.
+Recent commits include the initial pipeline and a follow-up hardening checkpointing, date anchoring, and error logging. Use a short, descriptive subject such as `Handle missing spot candles during strike selection`. In pull requests, explain the change, link relevant issues, report checks run, and flag any changes to output schemas or checkpoint compatibility.
 
 Never read, print, or modify .env.
 Write reusable Python/DuckDB scripts that process data/ Parquet files locally instead of trying to read raw data into context.
