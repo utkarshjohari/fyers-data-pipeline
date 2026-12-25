@@ -21,8 +21,236 @@ aliases:
   theta: []
   vega: []
 epoch_unit: s
-holidays: []
-monthly_expiries: {}
+holidays:
+  # 2022 (NSE/FAOP/50561 — 13 weekday dates)
+  - '2022-01-26'  # Republic Day
+  - '2022-03-01'  # Mahashivratri
+  - '2022-03-18'  # Holi
+  - '2022-04-14'  # Dr. Baba Saheb Ambedkar Jayanti / Mahavir Jayanti
+  - '2022-04-15'  # Good Friday
+  - '2022-05-03'  # Id-Ul-Fitr (Ramzan ID)
+  - '2022-08-09'  # Moharram
+  - '2022-08-15'  # Independence Day
+  - '2022-08-31'  # Ganesh Chaturthi
+  - '2022-10-05'  # Dussehra
+  - '2022-10-24'  # Diwali Laxmi Pujan (evening Muhurat Trading only)
+  - '2022-10-26'  # Diwali Balipratipada
+  - '2022-11-08'  # Gurunanak Jayanti
+
+  # 2023 (NSE/FAOP/54759 + Jun 27, 2023 Bakri Id revision — 15 weekday dates)
+  - '2023-01-26'  # Republic Day
+  - '2023-03-07'  # Holi
+  - '2023-03-30'  # Ram Navami
+  - '2023-04-04'  # Mahavir Jayanti
+  - '2023-04-07'  # Good Friday
+  - '2023-04-14'  # Dr. Baba Saheb Ambedkar Jayanti
+  - '2023-05-01'  # Maharashtra Day
+  - '2023-06-29'  # Bakri Id (revised from 2023-06-28)
+  - '2023-08-15'  # Independence Day
+  - '2023-09-19'  # Ganesh Chaturthi
+  - '2023-10-02'  # Mahatma Gandhi Jayanti
+  - '2023-10-24'  # Dussehra
+  - '2023-11-14'  # Diwali Balipratipada
+  - '2023-11-27'  # Gurunanak Jayanti
+  - '2023-12-25'  # Christmas
+
+  # 2024 (NSE/FAOP/59723 + 60337 + 61517 + Nov 20 election — 17 weekday dates)
+  - '2024-01-22'  # Special Holiday — Ayodhya Ram Mandir (NSE/FAOP/60337)
+  - '2024-01-26'  # Republic Day
+  - '2024-03-08'  # Mahashivratri
+  - '2024-03-25'  # Holi
+  - '2024-03-29'  # Good Friday
+  - '2024-04-11'  # Id-Ul-Fitr (Ramadan Eid)
+  - '2024-04-17'  # Shri Ram Navami
+  - '2024-05-01'  # Maharashtra Day
+  - '2024-05-20'  # Parliamentary Elections in Mumbai (NSE/FAOP/61517)
+  - '2024-06-17'  # Bakri Id
+  - '2024-07-17'  # Moharram
+  - '2024-08-15'  # Independence Day / Parsi New Year
+  - '2024-10-02'  # Mahatma Gandhi Jayanti
+  - '2024-11-01'  # Diwali Laxmi Pujan (evening Muhurat Trading only)
+  - '2024-11-15'  # Gurunanak Jayanti
+  - '2024-11-20'  # Maharashtra Assembly Elections
+  - '2024-12-25'  # Christmas
+
+  # 2025 (NSE/FAOP/65588 — 14 weekday dates)
+  - '2025-02-26'  # Mahashivratri
+  - '2025-03-14'  # Holi
+  - '2025-03-31'  # Id-Ul-Fitr (Ramadan Eid)
+  - '2025-04-10'  # Shri Mahavir Jayanti
+  - '2025-04-14'  # Dr. Baba Saheb Ambedkar Jayanti
+  - '2025-04-18'  # Good Friday
+  - '2025-05-01'  # Maharashtra Day
+  - '2025-08-15'  # Independence Day
+  - '2025-08-27'  # Ganesh Chaturthi
+  - '2025-10-02'  # Mahatma Gandhi Jayanti / Dussehra
+  - '2025-10-21'  # Diwali Laxmi Pujan (evening Muhurat Trading only)
+  - '2025-10-22'  # Diwali-Balipratipada
+  - '2025-11-05'  # Prakash Gurpurb Sri Guru Nanak Dev
+  - '2025-12-25'  # Christmas
+
+  # 2026 (NSE/FAOP/71777 + NSE/FAOP/72262 — 16 weekday dates)
+  - '2026-01-15'  # Municipal Corporation Election in Maharashtra (NSE/FAOP/72262)
+  - '2026-01-26'  # Republic Day
+  - '2026-03-03'  # Holi
+  - '2026-03-26'  # Shri Ram Navami
+  - '2026-03-31'  # Shri Mahavir Jayanti
+  - '2026-04-03'  # Good Friday
+  - '2026-04-14'  # Dr. Baba Saheb Ambedkar Jayanti
+  - '2026-05-01'  # Maharashtra Day
+  - '2026-05-28'  # Bakri Id
+  - '2026-06-26'  # Moharram
+  - '2026-09-14'  # Ganesh Chaturthi
+  - '2026-10-02'  # Mahatma Gandhi Jayanti
+  - '2026-10-20'  # Dussehra
+  - '2026-11-10'  # Diwali Balipratipada
+  - '2026-11-24'  # Prakash Gurpurb Sri Guru Nanak Dev
+  - '2026-12-25'  # Christmas (tomorrow)
+
+  # 2027 (reported NSE/FAOP/78112, issued Dec 22, 2026 — 10 weekday dates; verify PDF directly)
+  - '2027-01-26'  # Republic Day
+  - '2027-03-10'  # Id-Ul-Fitr (Ramadan Eid)
+  - '2027-03-22'  # Holi
+  - '2027-03-26'  # Good Friday
+  - '2027-04-14'  # Dr. Baba Saheb Ambedkar Jayanti
+  - '2027-04-15'  # Shri Ram Navami
+  - '2027-04-19'  # Shri Mahavir Jayanti
+  - '2027-05-17'  # Bakri Id (Id-Ul-Zuha)
+  - '2027-06-16'  # Moharram
+  - '2027-10-29'  # Diwali Laxmi Pujan (evening Muhurat Trading only)
+monthly_expiries:
+  NIFTY50:
+    # 2022 (last Thursday)
+    - '2022-01-27'
+    - '2022-02-24'
+    - '2022-03-31'
+    - '2022-04-28'
+    - '2022-05-26'
+    - '2022-06-30'
+    - '2022-07-28'
+    - '2022-08-25'
+    - '2022-09-29'
+    - '2022-10-27'
+    - '2022-11-24'
+    - '2022-12-29'
+    # 2023 (last Thursday; Jan/Mar/Jun shifted to Wed for holidays)
+    - '2023-01-25'
+    - '2023-02-23'
+    - '2023-03-29'
+    - '2023-04-27'
+    - '2023-05-25'
+    - '2023-06-28'
+    - '2023-07-27'
+    - '2023-08-31'
+    - '2023-09-28'
+    - '2023-10-26'
+    - '2023-11-30'
+    - '2023-12-28'
+    # 2024 (last Thursday)
+    - '2024-01-25'
+    - '2024-02-29'
+    - '2024-03-28'
+    - '2024-04-25'
+    - '2024-05-30'
+    - '2024-06-27'
+    - '2024-07-25'
+    - '2024-08-29'
+    - '2024-09-26'
+    - '2024-10-31'
+    - '2024-11-28'
+    - '2024-12-26'
+    # 2025 (last Thursday Jan–Aug; last Tuesday Sep–Dec)
+    - '2025-01-30'
+    - '2025-02-27'
+    - '2025-03-27'
+    - '2025-04-24'
+    - '2025-05-29'
+    - '2025-06-26'
+    - '2025-07-31'
+    - '2025-08-28'
+    - '2025-09-30'
+    - '2025-10-28'
+    - '2025-11-25'
+    - '2025-12-30'
+    # 2026 (last Tuesday; Mar/Nov shifted to Mon for holidays; Dec 29 upcoming)
+    - '2026-01-27'
+    - '2026-02-24'
+    - '2026-03-30'
+    - '2026-04-28'
+    - '2026-05-26'
+    - '2026-06-30'
+    - '2026-07-28'
+    - '2026-08-25'
+    - '2026-09-29'
+    - '2026-10-27'
+    - '2026-11-23'
+    - '2026-12-29'
+  BANKNIFTY:
+    # 2022 (last Thursday)
+    - '2022-01-27'
+    - '2022-02-24'
+    - '2022-03-31'
+    - '2022-04-28'
+    - '2022-05-26'
+    - '2022-06-30'
+    - '2022-07-28'
+    - '2022-08-25'
+    - '2022-09-29'
+    - '2022-10-27'
+    - '2022-11-24'
+    - '2022-12-29'
+    # 2023 (last Thursday; monthly stayed Thu even after Sep 2023 weekly Wed change)
+    - '2023-01-25'
+    - '2023-02-23'
+    - '2023-03-29'
+    - '2023-04-27'
+    - '2023-05-25'
+    - '2023-06-28'
+    - '2023-07-27'
+    - '2023-08-31'
+    - '2023-09-28'
+    - '2023-10-26'
+    - '2023-11-30'
+    - '2023-12-28'
+    # 2024 (Jan–Feb last Thu; Mar–Dec last Wed; Jul 31 Wed is AFTER Nifty Jul 25; Dec 24 Tue shifted for Christmas)
+    - '2024-01-25'
+    - '2024-02-29'
+    - '2024-03-27'
+    - '2024-04-24'
+    - '2024-05-29'
+    - '2024-06-26'
+    - '2024-07-31'
+    - '2024-08-28'
+    - '2024-09-25'
+    - '2024-10-30'
+    - '2024-11-27'
+    - '2024-12-24'
+    # 2025 (Jan–Aug last Thu; Sep–Dec last Tue)
+    - '2025-01-30'
+    - '2025-02-27'
+    - '2025-03-27'
+    - '2025-04-24'
+    - '2025-05-29'
+    - '2025-06-26'
+    - '2025-07-31'
+    - '2025-08-28'
+    - '2025-09-30'
+    - '2025-10-28'
+    - '2025-11-25'
+    - '2025-12-30'
+    # 2026 (last Tuesday; Mar/Nov shifted to Mon for holidays; Dec 29 upcoming)
+    - '2026-01-27'
+    - '2026-02-24'
+    - '2026-03-30'
+    - '2026-04-28'
+    - '2026-05-26'
+    - '2026-06-30'
+    - '2026-07-28'
+    - '2026-08-25'
+    - '2026-09-29'
+    - '2026-10-27'
+    - '2026-11-23'
+    - '2026-12-29'
 # Symbol -> list of YYYY-MM months certified complete by ingestion metadata.
 complete_expiry_months: {}
 random_max_attempts: 15
