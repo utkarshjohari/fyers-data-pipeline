@@ -295,7 +295,59 @@ lots:
       - {from_expiry: '2025-03-01', effective: '2024-12-25', prior: 15}
       - {from_expiry: '2025-09-01', effective: '2025-04-25', prior: 30}
       - {from_expiry: '2026-03-01', effective: '2025-12-31', prior: 35}
-stock_lot_sizes: {}
+# Front-month lots from NSE fo_mktlots.csv (2026-12-26 IST) + Oct 28, 2026 revisions for Jan 2027+.
+# Caveat: NOT historical 2022-early 2026 revisions (e.g., Sep 2026 lot updates are absent).
+stock_lot_sizes:
+  'ADANIENT': 309
+  'ADANIPORTS': 475
+  'APOLLOHOSP': {'1900-01-01': 125, '2027-01-25': 75}
+  'ASIANPAINT': 250
+  'AXISBANK': 625
+  'BAJAJ-AUTO': 75
+  'BAJAJFINSV': 300
+  'BAJFINANCE': 750
+  'BEL': 1425
+  'BHARTIARTL': 475
+  'BSE': 200
+  'CIPLA': 425
+  'COALINDIA': 1350
+  'DRREDDY': 625
+  'EICHERMOT': 100
+  'ETERNAL': 2425
+  'GRASIM': 250
+  'HCLTECH': 400
+  'HDFCBANK': {'1900-01-01': 650, '2027-01-25': 750}
+  'HDFCLIFE': 1100
+  'HINDALCO': 700
+  'HINDUNILVR': 300
+  'ICICIBANK': 700
+  'INDIGO': 150
+  'INFY': {'1900-01-01': 400, '2027-01-25': 500}
+  'ITC': {'1900-01-01': 1725, '2027-01-25': 1975}
+  'JIOFIN': 2350
+  'JSWSTEEL': 675
+  'KOTAKBANK': 2000
+  'LT': 175
+  'M&M': 200
+  'MARUTI': 50
+  'MAXHEALTH': 525
+  'NESTLEIND': 500
+  'NTPC': {'1900-01-01': 1500, '2027-01-25': 1600}
+  'ONGC': 2250
+  'POWERGRID': 1900
+  'RELIANCE': 500
+  'SBILIFE': 375
+  'SBIN': 750
+  'SHRIRAMFIN': 825
+  'SUNPHARMA': 350
+  'TATACONSUM': 550
+  'TATASTEEL': 2750
+  'TCS': {'1900-01-01': 225, '2027-01-25': 250}
+  'TECHM': 1200
+  'TITAN': 175
+  'TMPV': {'1900-01-01': 1600, '2027-01-25': 1750}
+  'TRENT': 225
+  'ULTRACEMCO': 50
 sizing: fixed_lots
 fixed_lots: 1
 max_lots: 10
