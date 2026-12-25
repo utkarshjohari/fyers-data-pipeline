@@ -3,7 +3,8 @@ import csv
 import json
 import re
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Dict, List, Set, Tuple
@@ -56,6 +57,9 @@ def init_db() -> sqlite3.Connection:
     if "window_start" not in columns:
         with conn:
             conn.execute("ALTER TABLE option_expiries ADD COLUMN window_start TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS contract_windows (
+        underlying TEXT, expiry TEXT, symbol TEXT, window_start TEXT, status TEXT,
+        PRIMARY KEY (underlying, expiry, symbol))""")
     return conn
 
 
@@ -80,7 +84,7 @@ def option_list(resp: dict, field: str) -> List[str]:
 
 def fetch_expiry_dates(fyers, symbol: str, years_back: int, min_interval: float) -> List[str]:
     """Pulls actual historical options expiry dates in 360-day chunks (under Fyers' 366-day cap)."""
-    end = datetime.now(timezone.utc).date() - timedelta(days=1)  # expired only
+    end = datetime.now(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=1)  # expired only
     start = end - timedelta(days=365 * years_back)
     expiries: Set[str] = set()
 
@@ -244,7 +248,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
 
     # Use the last listed expiry only for download coverage. A partial
     # current month may be missing later weeklies, so wait for month end.
-    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    current_month = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m")
     monthlies = {e[:7]: e for e in expiries if e[:7] < current_month}
     attempted = 0
     skip = {"complete"} if retry_no_data else {"complete", "no_data_only"}
@@ -261,12 +265,17 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             win_start = (datetime.fromisoformat(prev_expiry).date() + timedelta(days=1)).isoformat()
         else:
             win_start = (datetime.fromisoformat(expiry).date() - timedelta(days=7)).isoformat()
-        original_start = win_start
+        weekly = date.fromisoformat(expiry) - timedelta(days=config.WEEKLY_LOOKBACK_DAYS)
+        win_start = min(win_start, weekly.isoformat())
         monthly_only = name != "NIFTY50" and (name != "BANKNIFTY" or expiry >= "2024-11-20")
         if monthly_only or monthlies.get(expiry[:7]) == expiry:
             start = datetime.fromisoformat(expiry).date() - timedelta(days=monthly_lookback_days)
             win_start = min(win_start, start.isoformat())
-        covered = (checkpoint[1] if checkpoint else None) or original_start
+        windows = {sym:(start,state) for sym,start,state in conn.execute(
+            "SELECT symbol,window_start,status FROM contract_windows WHERE underlying=? AND expiry=?",
+            (underlying,expiry))}
+        covered = (checkpoint[1] if checkpoint else None) or max(
+            (start for start,_ in windows.values()), default=expiry)
         expanding = win_start < covered
         if checkpoint and checkpoint[0] in skip and not expanding:
             prev_expiry = expiry
@@ -286,8 +295,8 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             existing = pd.read_parquet(out_file)
             if not existing.empty:
                 expiry_frames.append(existing)
-                if not expanding:
-                    saved.update(existing["symbol"])
+                saved.update(existing["symbol"])
+        updates = []
 
         contracts_resp = paced_call(
             fyers.history_underlying_symbols,
@@ -304,8 +313,10 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                                            name=name, expiry=expiry, actions=actions)
 
         for sym, strike, opt_type in dict.fromkeys(targets):
-            if sym in saved:
-                continue
+            if sym in windows and windows[sym][0] <= win_start:
+                state = windows[sym][1]
+                if (state == 'saved' and sym in saved) or (state == 'no_data' and not retry_no_data):
+                    continue
             try:
                 df = fetch_contract_1m(
                     fyers, sym, strike, opt_type, win_start, win_end, min_interval
@@ -314,6 +325,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                 has_errors = True
                 log_missing(underlying, expiry, sym, str(exc))
                 continue
+            updates.append((underlying,expiry,sym,win_start,'no_data' if df.empty else 'saved'))
             if df.empty:
                 log_missing(underlying, expiry, sym, "no_data")
             else:
@@ -338,6 +350,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             status = "complete" if count else "no_data_only"
 
         with conn:
+            conn.executemany("INSERT OR REPLACE INTO contract_windows VALUES (?,?,?,?,?)",updates)
             conn.execute(
                 """INSERT OR REPLACE INTO option_expiries
                    (underlying, expiry_date, contracts_fetched, rows, status, window_start)

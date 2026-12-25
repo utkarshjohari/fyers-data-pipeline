@@ -78,8 +78,29 @@ def test_monthly_overlap_and_checkpoint_upgrade(state, monkeypatch):
     with closing(fetch_options.init_db()) as db:
         args = (api,db,'NIFTY50','X',state)
         assert fetch_options.run_bucket(*args,monthly_lookback_days=0)==3
-        assert calls[-2:]==[('2025-08-15',dates[1]),('2025-08-22',dates[2])]
+        assert calls[-2:]==[('2025-08-05',dates[1]),('2025-08-12',dates[2])]
         db.execute('UPDATE option_expiries SET window_start=NULL')
         assert fetch_options.run_bucket(*args)==1
         assert calls[-1]==('2025-07-14',dates[2])
         assert fetch_options.run_bucket(*args)==0
+
+
+def test_expanded_retry(state, monkeypatch):
+    monkeypatch.setattr(config,'MISSING_CSV',state/'missing.csv')
+    dates = ['2025-08-28']
+    monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:dates)
+    pd.DataFrame(dict(timestamp=pd.bdate_range('2025-07-14',dates[0]),close=100)).to_parquet(state/'spot_1m.parquet')
+    api = Mock()
+    symbols = ['X25AUG100CE','X25AUG100PE']
+    api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=symbols)))
+    calls = []
+    def fetch(api,symbol,strike,side,start,end,interval):
+        calls.append(symbol)
+        if len(calls) == 4:
+            raise fetch_options.ContractAPIError('test')
+        return pd.DataFrame(dict(timestamp=[pd.Timestamp(end)],symbol=symbol,strike=strike,option_type=side))
+    monkeypatch.setattr(fetch_options,'fetch_contract_1m',fetch)
+    with closing(fetch_options.init_db()) as db:
+        for days in [0,45,45]:
+            fetch_options.run_bucket(api,db,'NIFTY50','X',state,monthly_lookback_days=days)
+    assert calls == symbols*2 + [symbols[1]]
