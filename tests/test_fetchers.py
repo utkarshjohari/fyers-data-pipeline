@@ -15,6 +15,7 @@ with patch('dotenv.load_dotenv'):
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'STATE_DIR', tmp_path)
     monkeypatch.setattr(config, 'CHECKPOINT_DB', tmp_path/'test.sqlite')
+    monkeypatch.setattr(config, 'REFERENCE_DIR', tmp_path)
     monkeypatch.setattr(config, 'MISSING_CSV', tmp_path/'missing.csv')
     return tmp_path
 
@@ -48,7 +49,8 @@ def test_api_guards(monkeypatch):
         for node in (bad,dict(expiry_dates=bad),dict(expiry_dates=dict(options=bad))):
             api = Mock()
             api.expiry_dates.return_value = dict(s='ok',data=node)
-            assert fetch_options.fetch_expiry_dates(api,'test',0)==[]
+            with pytest.raises(RuntimeError, match='EXPIR'):
+                fetch_options.fetch_expiry_dates(api,'test',0)
 
 
 def test_option_layout(tmp_path, caplog):
@@ -66,7 +68,7 @@ def test_option_layout(tmp_path, caplog):
 def test_monthly_overlap_and_checkpoint_upgrade(state, monkeypatch):
     dates = ['2025-08-14','2025-08-21','2025-08-28']
     monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:dates)
-    pd.DataFrame(dict(timestamp=pd.to_datetime(dates),close=100)).to_parquet(state/'spot_1m.parquet')
+    pd.DataFrame(dict(timestamp=pd.bdate_range('2025-07-14',dates[-1]),close=100)).to_parquet(state/'spot_1m.parquet')
     api = Mock()
     api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=['X25AUG100CE'])))
     calls = []
@@ -103,3 +105,71 @@ def test_expanded_retry(state, monkeypatch):
         for days in [0,45,45]:
             fetch_options.run_bucket(api,db,'NIFTY50','X',state,monthly_lookback_days=days)
     assert calls == symbols*2 + [symbols[1]]
+
+
+def test_refetch_absent(state, monkeypatch):
+    monkeypatch.setattr(fetch_spot,'get_chunks',lambda *_:[('2024-01-01','2024-01-02')])
+    api = Mock()
+    api.history.return_value = dict(s='ok',candles=[])
+    with closing(fetch_spot.init_db()) as db:
+        db.execute("INSERT INTO spot_chunks VALUES ('X','2024-01-01','2024-01-02',1)")
+        fetch_spot.fetch_symbol(api,db,'X','X',state)
+        assert api.history.call_count == 1
+        assert db.execute('SELECT rows FROM spot_chunks').fetchone() == (0,)
+
+
+def test_partial_spot(state, monkeypatch):
+    dates = ['2025-08-14','2025-08-21','2025-08-28']
+    monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:dates)
+    pd.DataFrame(dict(timestamp=pd.to_datetime(dates),close=100)).to_parquet(state/'spot_1m.parquet')
+    api = Mock()
+    api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=['X25AUG100CE'])))
+    api.fno_historical_data.return_value = dict(s='no_data')
+    with closing(fetch_options.init_db()) as db:
+        assert fetch_options.run_bucket(api,db,'TEST','X',state,from_date=dates[1],to_date=dates[1]) == 1
+        assert db.execute('SELECT status,no_data_contracts FROM option_expiries').fetchone()==('partial_spot',1)
+    assert pd.read_csv(state/'expiries_TEST.csv').expiry.tolist() == dates
+
+
+def test_failure_summary(state, monkeypatch, capsys):
+    monkeypatch.setattr(config,'CLIENT_ID','test')
+    monkeypatch.setattr(config,'ACCESS_TOKEN','test')
+    monkeypatch.setattr(config,'FYERS_PLAN','prime')
+    monkeypatch.setattr(fetch_spot,'SYMBOLS',{'A':('A',state),'B':('B',state)})
+    monkeypatch.setattr(fetch_spot,'get_chunks',lambda *_:[('2024-01-01','2024-01-02')])
+    monkeypatch.setattr('sys.argv',['fetch_spot'])
+    with patch.object(fetch_spot.fyersModel,'FyersModel') as model:
+        model.return_value.history.side_effect = [dict(s='error',code=-99),dict(s='ok',candles=[])]
+        with pytest.raises(SystemExit) as err:
+            fetch_spot.main()
+        assert err.value.code != 0 and model.return_value.history.call_count == 2
+        assert 'FAILED_SYMBOLS' in capsys.readouterr().out
+
+
+def test_legacy_partial_migration(state):
+    import sqlite3
+    with closing(sqlite3.connect(config.CHECKPOINT_DB)) as db, db:
+        db.execute("""CREATE TABLE option_expiries(underlying TEXT, expiry_date TEXT,
+            contracts_fetched INTEGER, rows INTEGER, status TEXT CHECK(status='complete'),
+            window_start TEXT, PRIMARY KEY(underlying,expiry_date))""")
+        db.execute("INSERT INTO option_expiries VALUES ('X','2025-01-30',1,42,'complete','2025-01-01')")
+    with closing(fetch_options.init_db()) as db:
+        assert db.execute('SELECT rows,status,window_start,no_data_contracts FROM option_expiries').fetchone() == (
+            42,'partial_error','2025-01-01',None)
+        db.execute("UPDATE option_expiries SET status='partial_spot'")
+
+
+def test_discovery_cannot_publish_partial_list():
+    api = Mock()
+    api.expiry_dates.side_effect = [
+        dict(s='ok',data=dict(expiry_dates=dict(options=['2025-01-30']))),
+        dict(s='ok',data={})]
+    with pytest.raises(RuntimeError,match='EXPIR'):
+        fetch_options.fetch_expiry_dates(api,'X',1)
+
+
+def test_columns_required():
+    api = Mock()
+    api.fno_historical_data.return_value = dict(s='ok',candles=[[1]*12])
+    with pytest.raises(fetch_options.ContractAPIError,match='INVALID_CANDLE_COLUMNS'):
+        fetch_options.fetch_contract_1m(api,'X',100,'CE','2025-01-01','2025-01-02')

@@ -1,3 +1,4 @@
+import argparse
 import json
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -64,14 +65,18 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
     if out_file.exists():
         all_frames.append(pd.read_parquet(out_file))
 
+    saved = all_frames[0].timestamp.dt.strftime('%Y-%m-%d') if all_frames else pd.Series(dtype=str)
+    failed = False
     for r_from, r_to in chunks:
         done = conn.execute(
-            "SELECT 1 FROM spot_chunks WHERE symbol=? AND range_from=? AND range_to=?",
+            "SELECT rows FROM spot_chunks WHERE symbol=? AND range_from=? AND range_to=?",
             (fyers_symbol, r_from, r_to),
         ).fetchone()
-        if done and r_to < today:
+        if done and r_to < today and (done[0] == 0 or saved.between(r_from,r_to).sum() >= done[0]):
             continue
 
+        if done and r_to < today:
+            print(f'[{name}] CHECKPOINT_ROWS_MISSING {r_from} {r_to}')
         payload = {
             "symbol": fyers_symbol,
             "resolution": "1",
@@ -91,11 +96,12 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             all_frames.append(df)
             pending.append((fyers_symbol, r_from, r_to, len(df)))
             print(f"[{name}] {r_from} -> {r_to}: {len(df)} rows")
-        elif resp.get("s") == "no_data":
+        elif resp.get("s") == "no_data" or (resp.get("s") == "ok" and resp.get("candles") == []):
             pending.append((fyers_symbol, r_from, r_to, 0))
             print(f"[{name}] {r_from} -> {r_to}: no_data")
         else:
             print(f"[{name}] ERROR {r_from} -> {r_to}: {resp}")
+            failed = True
             break
 
     if pending and all_frames:
@@ -121,10 +127,15 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
                 "INSERT OR REPLACE INTO spot_chunks VALUES (?, ?, ?, ?)", pending
             )
 
+    return not failed
+
 
 def main():
     if not config.CLIENT_ID.strip() or not config.ACCESS_TOKEN.strip():
         raise RuntimeError("Set FYERS_CLIENT_ID and FYERS_ACCESS_TOKEN before running.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--only-bucket', choices=SYMBOLS)
+    args = parser.parse_args()
     require_plan(config.FYERS_PLAN,options=False)
     limiter = Limiter(config.STATE_DIR/'requests.sqlite',config.FYERS_PLAN,config.RATE_BUFFER)
     sdk = fyersModel.FyersModel(
@@ -134,12 +145,25 @@ def main():
         log_path="",
     )
     fyers = MarketClient(sdk,limiter)
+    failed = []
     conn = init_db()
     try:
         for name, (sym, out_dir) in SYMBOLS.items():
-            fetch_symbol(fyers, conn, name, sym, out_dir)
+            if args.only_bucket and args.only_bucket != name:
+                continue
+            try:
+                if not fetch_symbol(fyers, conn, name, sym, out_dir):
+                    failed.append(name)
+            except Fatal:
+                raise
+            except Exception as exc:
+                print(f'[{name}] SYMBOL_ERROR {type(exc).__name__}')
+                failed.append(name)
     finally:
         conn.close()
+    print('FAILED_SYMBOLS', failed)
+    if failed:
+        raise SystemExit(1)
 
 if __name__ == "__main__":
     main()

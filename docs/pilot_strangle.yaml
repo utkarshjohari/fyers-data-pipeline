@@ -1,0 +1,11 @@
+# Receipt generation only. Do not use for performance evaluation.
+frames:
+  1m: {max_dte: 7}
+grid:
+  time: ['09:30']
+  intraday: [true]
+  strike: [atm]
+  hard_sl: [1.5]
+  trail_other: [false]
+  exit: [credit0.5]
+defaults: {hold: 750}

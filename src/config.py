@@ -24,3 +24,4 @@ YEARS_BACK = 5
 CHUNK_DAYS = 90   # Safely under Fyers' 100-day intraday cap
 MONTHLY_LOOKBACK_DAYS = 45  # Calendar days before expiry, including roll overlap
 WEEKLY_LOOKBACK_DAYS = 16
+REFERENCE_DIR = ROOT_DIR / "reference"
