@@ -14,11 +14,11 @@ from fyers_apiv3 import fyersModel
 if __package__:
     from .actions import converted, load_actions, forwards, INDICES, width
     from . import config
-    from .fetch_common import deduplicate, paced_call
+    from .fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal
 else:
     from actions import converted, load_actions, forwards, INDICES, width
     import config
-    from fetch_common import deduplicate, paced_call
+    from fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal
 
 def load_buckets():
     with open(config.ROOT_DIR / "symbols.json") as f:
@@ -84,7 +84,7 @@ def option_list(resp: dict, field: str) -> List[str]:
     return [item for item in node if isinstance(item, str)] if isinstance(node, list) else []
 
 
-def fetch_expiry_dates(fyers, symbol: str, years_back: int, min_interval: float) -> List[str]:
+def fetch_expiry_dates(fyers, symbol: str, years_back: int) -> List[str]:
     """Pulls actual historical options expiry dates in 360-day chunks (under Fyers' 366-day cap)."""
     end = datetime.now(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=1)  # expired only
     start = end - timedelta(days=365 * years_back)
@@ -99,8 +99,8 @@ def fetch_expiry_dates(fyers, symbol: str, years_back: int, min_interval: float)
             "range_to": nxt.isoformat(),
             "date_format": "1",
         }
-        resp = paced_call(fyers.expiry_dates, payload, min_interval)
-        if resp.get("code") == 200 or resp.get("s") == "ok":
+        resp = paced_call(fyers.expiry_dates, payload)
+        if resp.get("s") == "ok":
             opts = option_list(resp, "expiry_dates")
             for item in opts:
                 try:
@@ -167,7 +167,6 @@ def fetch_contract_1m(
     opt_type: str,
     win_start: str,
     win_end: str,
-    min_interval: float,
 ) -> pd.DataFrame:
     """Fetches 1m expired option candles with OI + Greeks using fyers.fno_historical_data."""
     start_dt = datetime.fromisoformat(win_start).date()
@@ -186,7 +185,7 @@ def fetch_contract_1m(
             "include_oi": "1",
             "include_greeks": "1",
         }
-        resp = paced_call(fyers.fno_historical_data, payload, min_interval)
+        resp = paced_call(fyers.fno_historical_data, payload)
         if resp.get("s") == "ok" and resp.get("candles"):
             cols = resp.get("columns") or [
                 "timestamp", "open", "high", "low", "close", "volume",
@@ -244,9 +243,8 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
 
     options_dir = bucket_dir / "options"
     options_dir.mkdir(parents=True, exist_ok=True)
-    min_interval = 1.0 / config.MAX_REQ_PER_SEC
 
-    expiries = fetch_expiry_dates(fyers, underlying, config.YEARS_BACK, min_interval)
+    expiries = fetch_expiry_dates(fyers, underlying, config.YEARS_BACK)
     print(f"[{name}] Found {len(expiries)} expired options expiry dates.")
 
     # Use the last listed expiry only for download coverage. A partial
@@ -304,9 +302,8 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         contracts_resp = paced_call(
             fyers.history_underlying_symbols,
             {"symbol": underlying, "expiry_date": expiry},
-            min_interval,
         )
-        has_errors = contracts_resp.get("code") != 200 and contracts_resp.get("s") != "ok"
+        has_errors = contracts_resp.get("s") != "ok"
         targets = []
         if has_errors:
             log_missing(underlying, expiry, "ALL", f"contracts_error:{contracts_resp.get('code')}")
@@ -322,7 +319,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                     continue
             try:
                 df = fetch_contract_1m(
-                    fyers, sym, strike, opt_type, win_start, win_end, min_interval
+                    fyers, sym, strike, opt_type, win_start, win_end
                 )
             except ContractAPIError as exc:
                 has_errors = True
@@ -383,13 +380,16 @@ def main():
     if not config.CLIENT_ID.strip() or not config.ACCESS_TOKEN.strip():
         raise RuntimeError("Set FYERS_CLIENT_ID and FYERS_ACCESS_TOKEN in .env before running.")
 
-    fyers = fyersModel.FyersModel(
+    require_plan(config.FYERS_PLAN,options=True)
+    limiter = Limiter(config.STATE_DIR/'requests.sqlite',config.FYERS_PLAN,config.RATE_BUFFER)
+    sdk = fyersModel.FyersModel(
         client_id=config.CLIENT_ID,
         token=config.ACCESS_TOKEN,
         is_async=False,
         log_path="",
     )
 
+    fyers = MarketClient(sdk,limiter)
     conn = init_db()
     try:
         for name, (underlying, bucket_dir) in BUCKETS.items():

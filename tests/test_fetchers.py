@@ -16,7 +16,6 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'STATE_DIR', tmp_path)
     monkeypatch.setattr(config, 'CHECKPOINT_DB', tmp_path/'test.sqlite')
     monkeypatch.setattr(config, 'MISSING_CSV', tmp_path/'missing.csv')
-    monkeypatch.setattr(config, 'MAX_REQ_PER_SEC', 1000000)
     return tmp_path
 
 
@@ -45,11 +44,11 @@ def test_api_guards(monkeypatch):
         fetch_spot.main()
     for bad in (None, [], 'unexpected'):
         with pytest.raises(RuntimeError,match='response type'):
-            fetch_spot.paced_call(lambda _: bad,{},0)
+            fetch_spot.paced_call(lambda _: bad,{})
         for node in (bad,dict(expiry_dates=bad),dict(expiry_dates=dict(options=bad))):
             api = Mock()
             api.expiry_dates.return_value = dict(s='ok',data=node)
-            assert fetch_options.fetch_expiry_dates(api,'test',0,0)==[]
+            assert fetch_options.fetch_expiry_dates(api,'test',0)==[]
 
 
 def test_option_layout(tmp_path, caplog):
@@ -71,7 +70,7 @@ def test_monthly_overlap_and_checkpoint_upgrade(state, monkeypatch):
     api = Mock()
     api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=['X25AUG100CE'])))
     calls = []
-    def fetch(api,symbol,strike,side,start,end,interval):
+    def fetch(api,symbol,strike,side,start,end):
         calls.append((start,end))
         return pd.DataFrame(dict(timestamp=[pd.Timestamp(end)],symbol=symbol,strike=strike,option_type=side))
     monkeypatch.setattr(fetch_options,'fetch_contract_1m',fetch)
@@ -94,7 +93,7 @@ def test_expanded_retry(state, monkeypatch):
     symbols = ['X25AUG100CE','X25AUG100PE']
     api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=symbols)))
     calls = []
-    def fetch(api,symbol,strike,side,start,end,interval):
+    def fetch(api,symbol,strike,side,start,end):
         calls.append(symbol)
         if len(calls) == 4:
             raise fetch_options.ContractAPIError('test')

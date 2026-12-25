@@ -7,10 +7,10 @@ import pandas as pd
 from fyers_apiv3 import fyersModel
 if __package__:
     from . import config
-    from .fetch_common import deduplicate, paced_call
+    from .fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal
 else:
     import config
-    from fetch_common import deduplicate, paced_call
+    from fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal
 
 def load_symbols():
     with open(config.ROOT_DIR / "symbols.json") as f:
@@ -64,7 +64,6 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
     if out_file.exists():
         all_frames.append(pd.read_parquet(out_file))
 
-    min_interval = 1.0 / config.MAX_REQ_PER_SEC
     for r_from, r_to in chunks:
         done = conn.execute(
             "SELECT 1 FROM spot_chunks WHERE symbol=? AND range_from=? AND range_to=?",
@@ -81,7 +80,7 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             "range_to": r_to,
             "cont_flag": "1",
         }
-        resp = paced_call(fyers.history, payload, min_interval)
+        resp = paced_call(fyers.history, payload)
 
         if resp.get("s") == "ok" and resp.get("candles"):
             df = pd.DataFrame(
@@ -126,12 +125,15 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
 def main():
     if not config.CLIENT_ID.strip() or not config.ACCESS_TOKEN.strip():
         raise RuntimeError("Set FYERS_CLIENT_ID and FYERS_ACCESS_TOKEN before running.")
-    fyers = fyersModel.FyersModel(
+    require_plan(config.FYERS_PLAN,options=False)
+    limiter = Limiter(config.STATE_DIR/'requests.sqlite',config.FYERS_PLAN,config.RATE_BUFFER)
+    sdk = fyersModel.FyersModel(
         client_id=config.CLIENT_ID,
         token=config.ACCESS_TOKEN,
         is_async=False,
         log_path="",
     )
+    fyers = MarketClient(sdk,limiter)
     conn = init_db()
     try:
         for name, (sym, out_dir) in SYMBOLS.items():

@@ -16,9 +16,8 @@ SECRET_KEY = os.getenv("FYERS_SECRET_KEY", "")
 REDIRECT_URI = os.getenv("FYERS_REDIRECT_URI", "http://127.0.0.1:8080/callback")
 ACCESS_TOKEN = os.getenv("FYERS_ACCESS_TOKEN", "")
 
-# Conservative pacing to stay well under Prime limits (10/sec, 500/min)
-MAX_REQ_PER_SEC = 5
-MAX_REQ_PER_MIN = 300
+FYERS_PLAN = os.getenv("FYERS_PLAN", "").strip().lower()
+RATE_BUFFER = float(os.getenv("FYERS_RATE_BUFFER", "0.9"))
 
 # History settings
 YEARS_BACK = 5
