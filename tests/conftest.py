@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,7 +17,8 @@ class Fixture(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.root = Path(temp.name)
         generate(cls.root,days=3,symbols=('NIFTY50',))
-        cls.cfg = load()
+        cls.cfg = deepcopy(load())
+        cls.cfg.update(holidays=[], monthly_expiries={}, stock_lot_sizes={})
         cls.cfg['duckdb']['temp_directory'] = str(cls.root/'spill')
         cls.db = session(cls.cfg)
         cls.addClassCleanup(cls.db.close)
