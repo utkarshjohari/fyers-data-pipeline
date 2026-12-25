@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from src.actions import load_actions, traded, parity
+from src.actions import load_actions, traded, parity, width
 from .data_loader import read, read_relation, resample, MINUTES
 from .schema_adapter import Missing, OHLC
 from .costs_and_lots import lot, size, charges, slip
@@ -233,7 +233,7 @@ class Market:
             atm = math.floor(spot/step+0.5)*step
             sign = 1 if s.side=='CE' else -1
             if mode.startswith('delta'):
-                quotes = valid[(valid.strike-atm).abs() <= step*self.cfg['strike_range']]
+                quotes = valid[(valid.strike-atm).abs() <= step*width(self.cfg,self.symbol)]
                 if quotes.empty:
                     raise Missing('STRIKE_OUT_OF_RANGE',str(e))
                 target = float(mode[5:])
@@ -245,7 +245,7 @@ class Market:
             else:
                 k = atm + sign*step*(int(mode[5:]) if mode.startswith('steps') else 0)
             matches = quotes.strike[np.isclose(quotes.strike, k, atol=step*1e-8, rtol=0)]
-            if abs(k-atm)>step*(self.cfg['strike_range']+1e-8) or matches.empty:
+            if abs(k-atm)>step*(width(self.cfg,self.symbol)+1e-8) or matches.empty:
                 raise Missing('STRIKE_OUT_OF_RANGE',f'{e} {s.side} {k}')
             k = matches.iloc[0]
             key = (t,s.side,k)

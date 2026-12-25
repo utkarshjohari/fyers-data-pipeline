@@ -12,11 +12,11 @@ from typing import Dict, List, Set, Tuple
 import pandas as pd
 from fyers_apiv3 import fyersModel
 if __package__:
-    from .actions import converted, load_actions, forwards, INDICES
+    from .actions import converted, load_actions, forwards, INDICES, width
     from . import config
     from .fetch_common import deduplicate, paced_call
 else:
-    from actions import converted, load_actions, forwards, INDICES
+    from actions import converted, load_actions, forwards, INDICES, width
     import config
     from fetch_common import deduplicate, paced_call
 
@@ -60,6 +60,8 @@ def init_db() -> sqlite3.Connection:
     conn.execute("""CREATE TABLE IF NOT EXISTS contract_windows (
         underlying TEXT, expiry TEXT, symbol TEXT, window_start TEXT, status TEXT,
         PRIMARY KEY (underlying, expiry, symbol))""")
+    if "radius" not in columns:
+        conn.execute("ALTER TABLE option_expiries ADD COLUMN radius INTEGER")
     return conn
 
 
@@ -236,6 +238,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
     import yaml
     actions = load_actions()
     settings = yaml.safe_load((config.ROOT_DIR/'configs/global.yaml').read_text())
+    radius = width(settings,name)
     spot = pd.read_parquet(spot_file)
     spot["date_str"] = spot["timestamp"].dt.strftime("%Y-%m-%d")
 
@@ -257,7 +260,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         if max_expiries is not None and attempted >= max_expiries:
             break
         checkpoint = conn.execute(
-            "SELECT status, window_start FROM option_expiries WHERE underlying=? AND expiry_date=?",
+            "SELECT status, window_start, radius FROM option_expiries WHERE underlying=? AND expiry_date=?",
             (underlying, expiry),
         ).fetchone()
         # Nearest weekly window: day after previous expiry through current expiry
@@ -277,7 +280,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         covered = (checkpoint[1] if checkpoint else None) or max(
             (start for start,_ in windows.values()), default=expiry)
         expanding = win_start < covered
-        if checkpoint and checkpoint[0] in skip and not expanding:
+        if checkpoint and checkpoint[0] in skip and not expanding and (checkpoint[2] or 0) >= radius:
             prev_expiry = expiry
             continue
         win_end = expiry
@@ -309,7 +312,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             log_missing(underlying, expiry, "ALL", f"contracts_error:{contracts_resp.get('code')}")
         else:
             symbols = option_list(contracts_resp, "contracts")
-            targets = select_atm_contracts(spot_window, symbols, config.STRIKE_RANGE,
+            targets = select_atm_contracts(spot_window, symbols, radius,
                                            name=name, expiry=expiry, actions=actions)
 
         for sym, strike, opt_type in dict.fromkeys(targets):
@@ -353,9 +356,9 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             conn.executemany("INSERT OR REPLACE INTO contract_windows VALUES (?,?,?,?,?)",updates)
             conn.execute(
                 """INSERT OR REPLACE INTO option_expiries
-                   (underlying, expiry_date, contracts_fetched, rows, status, window_start)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (underlying, expiry, count, total_rows, status, covered if has_errors else min(covered,win_start)),
+                   (underlying, expiry_date, contracts_fetched, rows, status, window_start, radius)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (underlying, expiry, count, total_rows, status, covered if has_errors else min(covered,win_start),radius),
             )
         print(f"[{name}] expiry={expiry} {status}: {count} contracts, {total_rows:,} rows")
         prev_expiry = expiry

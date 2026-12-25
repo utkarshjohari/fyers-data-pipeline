@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 import config
+import yaml
+from actions import width
 from fetch_options import select_atm_contracts
 
 def main():
@@ -20,8 +22,9 @@ def main():
         all_syms.append(f"NSE:NIFTY25909{strike}CE")
         all_syms.append(f"NSE:NIFTY25909{strike}PE")
 
-    # 3. Test dynamic ATM +/- 5 contract selection
-    targets = select_atm_contracts(spot_window, all_syms, config.STRIKE_RANGE)
+    # 3. Test dynamic ATM contract selection
+    targets = select_atm_contracts(spot_window, all_syms, width(
+        yaml.safe_load((config.ROOT_DIR/'configs/global.yaml').read_text()),'NIFTY50'))
     unique_strikes = sorted({s for _, s, _ in targets})
     print(f"Spot range: {closes.min():.1f} -> {closes.max():.1f}")
     print(f"Selected {len(targets)} contracts ({len(unique_strikes)} strikes): {unique_strikes[0]:.0f} to {unique_strikes[-1]:.0f}")

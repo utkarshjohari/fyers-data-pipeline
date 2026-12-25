@@ -361,7 +361,7 @@ is_end_date: null
 capital: 1000000
 annual_days: 252
 futures_view: false
-strike_range: 5
+strike_range: {NIFTY50: 20, BANKNIFTY: 20, stock: 12}
 parity_threshold: {index: 0.03, stock: 0.05}
 # Shorter frames and opening ranges require complete coverage.
 min_bar_coverage: 0.90

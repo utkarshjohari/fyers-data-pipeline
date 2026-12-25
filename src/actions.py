@@ -10,6 +10,13 @@ REFERENCE = Path(__file__).resolve().parents[1] / 'reference'
 INDICES = {'NIFTY50', 'BANKNIFTY'}
 
 
+def width(settings, symbol):
+    value = settings['strike_range'][symbol if symbol in INDICES else 'stock']
+    if type(value) is not int or value < 1:
+        raise ValueError('INVALID_STRIKE_RANGE')
+    return value
+
+
 def load_actions(path=REFERENCE/'corporate_actions.csv'):
     actions = {}
     with path.open(newline='') as stream:

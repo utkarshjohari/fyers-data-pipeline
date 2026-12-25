@@ -42,7 +42,7 @@ class EndToEnd(unittest.TestCase):
                 df = df[df.timestamp.dt.strftime('%H:%M')!='15:15']
                 df.to_parquet(file)
             c = load()
-            c.update(mode='synthetic',description='Test',strike_range=1)
+            c.update(mode='synthetic',description='Test',strike_range={'NIFTY50':1,'BANKNIFTY':1,'stock':1})
             c['duckdb']['temp_directory'] = str(root/'spill')
             args = SimpleNamespace(strategy='all',mode='synthetic',bucket='all',
                                    config=None,audit_only=False,seed=42)
