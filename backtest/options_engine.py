@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pandas as pd
 
+from src.actions import load_actions, traded, parity
 from .data_loader import read, read_relation, resample, MINUTES
 from .schema_adapter import Missing, OHLC
 from .costs_and_lots import lot, size, charges, slip
@@ -25,6 +26,10 @@ class Market:
     def __init__(self, db, path, cfg, spot_only=False):
         self.db, self.path, self.cfg = db, path, cfg
         self.symbol = path.name
+        self.actions = load_actions()
+        self.demergers = sorted(ex for ex, event in self.actions.get(self.symbol, {}).items()
+                                if event[0] == 'demerger')
+        self.parity_cache = {}
         self.stock = self.symbol not in cfg['lots']
         self.spot = read(db,path/'spot_1m.parquet',cfg)
         if self.spot.empty:
@@ -53,7 +58,12 @@ class Market:
     def indicators(self,p):
         key = (p['timeframe'],p.get('bb_length',20),p.get('bb_std',1.5))
         if key not in self.features:
-            self.features[key] = indicators(self.bars(p),p)
+            bars = self.bars(p)
+            if self.demergers:
+                groups = np.searchsorted(self.demergers, bars.index.strftime('%Y-%m-%d'), side='right')
+                self.features[key] = pd.concat([indicators(part,p) for _,part in bars.groupby(groups)])
+            else:
+                self.features[key] = indicators(bars,p)
         return self.features[key]
 
     def dte(self,t,expiry):
@@ -125,6 +135,7 @@ class Market:
     def clear(self):
         for cache in (self.contract,self.entry_quotes,self.snapshot,self.chain):
             cache.cache_clear()
+        self.parity_cache.clear()
         self.features.clear()
         self.frames.clear()
 
@@ -182,6 +193,20 @@ class Market:
                 continue
             if prev not in df.index:
                 raise Missing('MISSING_OPTION_BAR',str(prev),prev)
+            key = (e,prev)
+            if key not in self.parity_cache:
+                ref = traded(self.actions,self.symbol,prev,e,self.spot.close.get(prev))
+                threshold = self.cfg['parity_threshold']['stock' if self.stock else 'index']
+                self.parity_cache[key] = parity(df.loc[prev:prev],ref,threshold)
+            reason = self.parity_cache[key]
+            if reason == 'CORP_ACTION_MISMATCH':
+                raise Missing(reason,f'{e} {prev}')
+            if reason:
+                if result is None:
+                    logging.warning('%s %s %s',reason,e,prev)
+                else:
+                    result.log(prev,reason,str(e),'warning')
+            spot = traded(self.actions,self.symbol,t,e,spot)
             if lazy:
                 quotes = df.loc[prev:prev]
                 quotes = quotes[quotes.option_type==s.side]
@@ -208,11 +233,14 @@ class Market:
             atm = math.floor(spot/step+0.5)*step
             sign = 1 if s.side=='CE' else -1
             if mode.startswith('delta'):
-                quotes = valid
+                quotes = valid[(valid.strike-atm).abs() <= step*self.cfg['strike_range']]
+                if quotes.empty:
+                    raise Missing('STRIKE_OUT_OF_RANGE',str(e))
                 target = float(mode[5:])
                 k = quotes.iloc[(quotes.delta.abs()-target).abs().argmin()].strike
             elif mode=='alert_boundary':
                 boundary = s.alert['high' if sign==1 else 'low']
+                boundary = traded(self.actions,self.symbol,s.trigger,e,boundary)
                 k = sign*step*max(math.ceil(sign*boundary/step-1e-9),math.floor(sign*spot/step+1e-9)+1)
             else:
                 k = atm + sign*step*(int(mode[5:]) if mode.startswith('steps') else 0)

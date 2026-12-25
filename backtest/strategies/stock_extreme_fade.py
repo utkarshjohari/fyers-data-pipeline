@@ -9,6 +9,9 @@ def gaps(m,p,result):
     previous = None
     for start,day in m.spot.groupby(m.spot.index.normalize()):
         t = start+555*MIN
+        if str(start.date()) in m.demergers:
+            result.log(t,'DEMERGER_GAP_SUPPRESSED')
+            previous = None
         if previous is not None and previous > 0 and t in day.index and (result.busy is None or t>result.busy):
             opening = day.at[t,'open']
             change = opening/previous-1

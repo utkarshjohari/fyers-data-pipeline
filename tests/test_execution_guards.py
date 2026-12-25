@@ -76,7 +76,7 @@ class Guards(Fixture):
 
     def test_pair_sizing(self):
         self.m.cfg.update(sizing='risk_normalized',target_risk_inr=15000)
-        self.m.spot.loc[self.t-MIN,OHLC] = 100
+        self.m.spot.loc[self.t-MIN,OHLC] = self.m.spot.at[self.t-MIN,"close"]
         for source in (short_strangle,expiry_day_decay):
             p = self.p|dict(days=5,time='09:25',hard_sl=2)
             pair = next(source.signals(self.m,p,self.r))

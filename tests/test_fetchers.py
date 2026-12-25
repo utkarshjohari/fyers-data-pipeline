@@ -15,6 +15,7 @@ with patch('dotenv.load_dotenv'):
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'STATE_DIR', tmp_path)
     monkeypatch.setattr(config, 'CHECKPOINT_DB', tmp_path/'test.sqlite')
+    monkeypatch.setattr(config, 'MISSING_CSV', tmp_path/'missing.csv')
     monkeypatch.setattr(config, 'MAX_REQ_PER_SEC', 1000000)
     return tmp_path
 

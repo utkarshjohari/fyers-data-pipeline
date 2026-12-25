@@ -11,9 +11,11 @@ from typing import Dict, List, Set, Tuple
 import pandas as pd
 from fyers_apiv3 import fyersModel
 if __package__:
+    from .actions import converted, load_actions, forwards, INDICES
     from . import config
     from .fetch_common import deduplicate, paced_call
 else:
+    from actions import converted, load_actions, forwards, INDICES
     import config
     from fetch_common import deduplicate, paced_call
 
@@ -114,7 +116,7 @@ def parse_contract(symbol: str) -> Tuple[float, str]:
     return (float(m.group(1)), m.group(2))
 
 
-def select_atm_contracts(spot_window: pd.DataFrame, all_option_symbols: List[str], strike_range: int) -> List[Tuple[str, float, str]]:
+def select_atm_contracts(spot_window: pd.DataFrame, all_option_symbols: List[str], strike_range: int, *, name=None, expiry=None, actions=None) -> List[Tuple[str, float, str]]:
     """Finds unique contracts within ATM +/- strike_range across every minute in the expiry window."""
     if spot_window.empty or not all_option_symbols:
         return []
@@ -130,7 +132,10 @@ def select_atm_contracts(spot_window: pd.DataFrame, all_option_symbols: List[str
         return []
 
     selected_strikes: Set[float] = set()
-    unique_closes = spot_window["close"].round(1).unique()
+    prices = spot_window.set_index("timestamp").close
+    if name:
+        prices = converted(actions, name, expiry, prices)
+    unique_closes = prices.unique()
     for price in unique_closes:
         nearest_idx = min(range(len(available_strikes)), key=lambda i: abs(available_strikes[i] - price))
         lo = max(0, nearest_idx - strike_range)
@@ -224,6 +229,9 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         print(f"[{name}] Skipping — {spot_file} not found. Run fetch_spot.py first.")
         return 0
 
+    import yaml
+    actions = load_actions()
+    settings = yaml.safe_load((config.ROOT_DIR/'configs/global.yaml').read_text())
     spot = pd.read_parquet(spot_file)
     spot["date_str"] = spot["timestamp"].dt.strftime("%Y-%m-%d")
 
@@ -292,7 +300,8 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             log_missing(underlying, expiry, "ALL", f"contracts_error:{contracts_resp.get('code')}")
         else:
             symbols = option_list(contracts_resp, "contracts")
-            targets = select_atm_contracts(spot_window, symbols, config.STRIKE_RANGE)
+            targets = select_atm_contracts(spot_window, symbols, config.STRIKE_RANGE,
+                                           name=name, expiry=expiry, actions=actions)
 
         for sym, strike, opt_type in dict.fromkeys(targets):
             if sym in saved:
@@ -310,6 +319,18 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             else:
                 expiry_frames.append(df)
 
+        if expiry_frames:
+            bars = pd.concat(expiry_frames).drop_duplicates(['symbol','timestamp'],keep='last')
+            estimates = forwards(bars.set_index('timestamp'))
+            ref = converted(actions,name,expiry,spot_window.set_index('timestamp').close)
+            deviation = (estimates / ref.reindex(estimates.index) - 1).abs().dropna()
+            threshold = settings['parity_threshold']['index' if name in INDICES else 'stock']
+            if deviation.empty:
+                print(f'WARNING PARITY_CHECK_UNAVAILABLE {name} {expiry}')
+                log_missing(underlying, expiry, 'ALL', 'PARITY_CHECK_UNAVAILABLE')
+            elif deviation.max() > threshold:
+                log_missing(underlying, expiry, 'ALL', 'CORP_ACTION_MISMATCH')
+                raise RuntimeError(f'CORP_ACTION_MISMATCH {name} {expiry} {deviation.idxmax()}')
         count, total_rows = save_expiry(expiry_frames, out_file) if expiry_frames else (0, 0)
         if has_errors:
             status = "partial_error" if count else "error"

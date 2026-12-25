@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pandas as pd
 
+from src.actions import converted
 from . import ema5_bb
 from ..options_engine import MIN
 from ..schema_adapter import Missing, TZ
@@ -18,7 +19,7 @@ def atm_iv(m, expiry):
     if key in m.features:
         return m.features[key]
     frame,_ = m.chain(expiry)
-    spot = m.spot.close
+    spot = converted(m.actions,m.symbol,expiry,m.spot.close)
     if isinstance(frame,pd.DataFrame):
         rows = nearest(frame[['strike','iv']],spot) if 'iv' in frame else pd.DataFrame(index=frame.index.unique())
     else:
@@ -61,6 +62,9 @@ def signals(m,p,result):
         day = s.entry.normalize()
         pos = dates.searchsorted(day)
         history = dates[max(0,pos-p['lookback']):pos]
+        for ex in m.demergers:
+            if ex <= str(day.date()):
+                history = history[history >= ex]
         clock = s.entry-day
         try:
             for d in [*history,day]:

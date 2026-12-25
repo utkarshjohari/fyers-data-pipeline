@@ -79,7 +79,8 @@ def signals(m,p,result):
     ends = index.searchsorted(frames.bar_close_ts)
     lows, highs, opens = (m.spot[k].to_numpy() for k in ('low','high','open'))
     for bar, start, end in zip(frames.itertuples(), starts, ends):
-        if p.get('intraday') and bar.Index.date() != last_day:
+        if last_day != bar.Index.date() and (p.get('intraday') or any(
+                str(last_day) < ex <= str(bar.Index.date()) for ex in getattr(m,'demergers',()))):
             machine.reset()
         last_day = bar.Index.date()
         if machine.active_alert:

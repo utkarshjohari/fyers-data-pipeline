@@ -362,6 +362,7 @@ capital: 1000000
 annual_days: 252
 futures_view: false
 strike_range: 5
+parity_threshold: {index: 0.03, stock: 0.05}
 # Shorter frames and opening ranges require complete coverage.
 min_bar_coverage: 0.90
 # Include 375 minutes per missing trading day when holidays is populated.
