@@ -35,8 +35,9 @@ class Market:
                 self.files[pd.Timestamp(f.stem.split('=')[1]).date()] = f
         self.calendar = np.busdaycalendar(holidays=cfg['holidays'])
         self.frames, self.features = {}, {}
+        self.entry_quotes = lru_cache(64)(self._entry_quotes)
         self.snapshot = lru_cache(512)(self._snapshot)
-        self.contract = lru_cache(8)(self._contract)
+        self.contract = lru_cache(16)(self._contract)
         self.chain = lru_cache(2)(self._chain)
         self.failures = {}
         self.incomplete_months = set()
@@ -94,33 +95,44 @@ class Market:
         column = duckdb.ColumnExpression(key)
         if field == 'timestamp':
             dtype = str(frame.types[frame.columns.index(key)])
+            times = value if isinstance(value,tuple) else (value,)
             if dtype == 'TIMESTAMP WITH TIME ZONE':
-                value = value.to_pydatetime()
+                values = [t.to_pydatetime() for t in times]
             elif dtype in ('BIGINT','INTEGER','DOUBLE','UBIGINT'):
-                value = value.value // pd.Timedelta(1,unit=self.cfg['epoch_unit']).value
+                unit = pd.Timedelta(1,unit=self.cfg['epoch_unit']).value
+                values = [t.value // unit for t in times]
             else:
                 raise Missing('INVALID_TIMEZONE',dtype)
+            predicate = column.isin(*[duckdb.ConstantExpression(v) for v in values])
         else:
-            value = float(value)
-        return read_relation(frame.filter(column == duckdb.ConstantExpression(value)),
+            predicate = column == duckdb.ConstantExpression(float(value))
+        return read_relation(frame.filter(predicate),
                              self.files[e],self.cfg,True,filtered=True)
 
     def history(self,e,side,k):
         rows = self.subset(e,'strike',k)
         return rows.loc[rows.option_type==side]
 
+    def _entry_quotes(self,e,prev,t):
+        df = self.subset(e,'timestamp',(prev,t))
+        lookup = df.reset_index().set_index(['timestamp','option_type','strike']).sort_index()
+        return df,lookup
+
     def _snapshot(self,e,prev,side):
         quotes = self.subset(e,'timestamp',prev)
         return quotes[quotes.option_type==side]
 
     def clear(self):
-        for cache in (self.contract,self.snapshot,self.chain):
+        for cache in (self.contract,self.entry_quotes,self.snapshot,self.chain):
             cache.cache_clear()
         self.features.clear()
         self.frames.clear()
 
     def _contract(self,e,side,k):
-        rows = self.history(e,side,k)[OHLC].dropna()
+        history = self.history(e,side,k)
+        rows = history[OHLC]
+        # Validation masks bad prices. Retain nonpositive bars for the exit guard.
+        rows = rows.loc[rows.notna().all(axis=1) | history.get('_nonpositive',False)]
         return {row.Index:row for row in rows.itertuples()}
 
     def _chain(self,e):
@@ -163,8 +175,7 @@ class Market:
                     prev = self.spot.index[prior].normalize()+929*MIN
             lazy = lookup is None
             if lazy:
-                df = pd.concat([self.subset(e,'timestamp',prev),self.subset(e,'timestamp',t)])
-                lookup = df.reset_index().set_index(['timestamp','option_type','strike'])
+                df,lookup = self.entry_quotes(e,prev,t)
             if t not in df.index:
                 if prev in df.index:
                     raise Missing('MISSING_OPTION_BAR',f'{e} {t}')
@@ -218,6 +229,8 @@ class Market:
 
 def execute(m,s,p,result,stage='options',trail_at=None):
     c,t,a = m.cfg,s.entry,s.alert
+    if 'target_risk_inr' in p:
+        c = c | {'target_risk_inr':p['target_risk_inr']}
     spot_only = stage=='spot'
     end = p.get('eod',c['eod'])
     if t.date()!=s.trigger.date():
@@ -269,7 +282,8 @@ def execute(m,s,p,result,stage='options',trail_at=None):
     premium_risk = None
     if not spot_only and s.stop is None:
         premium_risk = fill*(p.get('hard_sl',c['hard_sl'])-1)
-    lots = size(c,units,a['high']-a['low'],delta,premium_risk)
+    width = abs(entry-s.stop) if s.size_from_stop and s.stop is not None else a['high']-a['low']
+    lots = size(c,units,width,delta,premium_risk)
     if lots < 1:
         raise Missing('RISK_LIMIT')
     qty = lots*units
@@ -313,6 +327,8 @@ def execute(m,s,p,result,stage='options',trail_at=None):
             else:
                 gap = (929-previous.hour*60-previous.minute + now.hour*60+now.minute-555)
                 days_between = m.dte(previous,now.date())-1
+                if c.get('holidays'):
+                    gap += max(0,days_between)*MINUTES['1D']
                 if days_between:
                     warnings.append('CALENDAR_GAP_WARNING')
                     result.log(now,warnings[-1],f'{previous} to {now}: extra weekdays={days_between}','warning')
@@ -368,7 +384,7 @@ def execute(m,s,p,result,stage='options',trail_at=None):
                 result.log(now,warnings[-1],str(delay),'warning')
             break
         # Conservative OHLC tie convention: stop precedes intrabar profit.
-        if trail_at is not None and now>=trail_at:
+        if trail_at is not None and now > trail_at:
             hard = min(hard,fill)
         adverse,favorable = (b.low,b.high) if direction==1 else (b.high,b.low)
         if not spot_only and opt.high>=hard:
@@ -447,16 +463,20 @@ def execute(m,s,p,result,stage='options',trail_at=None):
 def simulate(m,source,p,result,stage='options'):
     for event in source(m,p,result):
         legs = event if isinstance(event,tuple) else (event,)
+        if len(legs)>1 and m.cfg['sizing']=='risk_normalized':
+            leg_params = p | {'target_risk_inr':m.cfg['target_risk_inr']/len(legs)}
+        else:
+            leg_params = p
         logs = [replace(result,skips=[],trades=[]) for _ in legs]
         try:
-            trades = [execute(m,s,p,log,stage).fields for s,log in zip(legs,logs)]
+            trades = [execute(m,s,leg_params,log,stage).fields for s,log in zip(legs,logs)]
             if len(legs)==2 and p.get('trail_other'):
                 first = min(range(2),key=lambda i:(
                     trades[i]['exit_ts_ist'], trades[i]['exit_reason']!='option_hard_sl'))
                 if trades[first]['exit_reason']=='option_hard_sl':
                     j = 1-first
                     logs[j].skips.clear()
-                    trades[j] = execute(m,legs[j],p,logs[j],stage,trades[first]['exit_ts_ist']).fields
+                    trades[j] = execute(m,legs[j],leg_params,logs[j],stage,trades[first]['exit_ts_ist']).fields
             result.trades.extend(trades)
             result.busy = max(r['exit_ts_ist'] for r in trades)
         except Missing as err:

@@ -62,6 +62,7 @@ def validate_prices(df, options=False):
     if options or 'option_type' in df:
         nonpositive = df[OHLC].le(0).any(axis=1)
         if nonpositive.any():
+            df["_nonpositive"] = nonpositive
             logging.warning('CORRUPT_ZERO_EXIT invalid option OHLC count=%d', nonpositive.sum())
         bad |= nonpositive
     df.loc[bad, OHLC] = float('nan')

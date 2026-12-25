@@ -5,4 +5,5 @@ grid:
   strike: [atm,steps1,steps2]
   eod: ['14:30','15:00','15:15']
   days: [0,1]
-defaults: {intraday: true, exit: spot_alert_sl}
+# No spot stop. Exit at EOD or the global premium hard stop (3x).
+defaults: {intraday: true, exit: eod}

@@ -1,5 +1,9 @@
 """Isolated Linux RSS smoke test for large option expiries. No vendor data."""
 import argparse
+import shutil
+import duckdb
+from unittest.mock import patch
+from .strategies import iv_regime_mr
 from pathlib import Path
 from resource import RUSAGE_SELF, getrusage
 from tempfile import TemporaryDirectory
@@ -17,7 +21,7 @@ from .schema_adapter import TZ
 from .strategies.base import Signal, StrategyResult
 
 
-def generate(root):
+def generate(root,layout):
     path = root/'NIFTY50'
     (path/'options').mkdir(parents=True)
     rng = np.random.default_rng(42)
@@ -29,8 +33,8 @@ def generate(root):
     file = path/'options/expiry=2025-08-28.parquet'
     writer = None
     # Group strikes in row groups so contract filters can prune unrelated rows.
-    for strike in range(19000, 29001, 50):
-        for side, sign in [('CE',1),('PE',-1)]:
+    for side, sign in [('CE',1),('PE',-1)]:
+        for strike in range(19000, 29001, 50):
             x = sign*(spot-strike)
             price = np.logaddexp(0,x/120)*120 + rng.uniform(1,5,len(x))
             tick = rng.random(len(x))
@@ -43,10 +47,20 @@ def generate(root):
             table = pa.Table.from_pandas(frame, preserve_index=False)
             if writer is None:
                 writer = pq.ParquetWriter(file,table.schema,compression='zstd',use_dictionary=False)
-            writer.write_table(table)
+            writer.write_table(table,row_group_size=8192)
     writer.close()
     # Same shape for a second expiry, to exercise eviction and peak cache residency.
-    (file.parent/'expiry=2025-09-30.parquet').hardlink_to(file)
+    if layout=='timestamp':
+        sorted_file = file.with_suffix('.sorted')
+        with duckdb.connect() as db:
+            db.execute("SET threads=2")
+            db.execute("SET memory_limit='768MB'")
+            db.execute("SET temp_directory=?", [str(root/'spill')])
+            db.execute('''COPY (SELECT * FROM read_parquet(?) ORDER BY timestamp,strike,option_type)
+                          TO ? (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 8192)''',
+                       [str(file),str(sorted_file)])
+        sorted_file.replace(file)
+    shutil.copyfile(file,file.parent/'expiry=2025-09-30.parquet')
 
 
 def measure(root):
@@ -58,10 +72,14 @@ def measure(root):
         if not 200 <= size <= 400:
             raise ValueError(f'Unexpected file size {size:.2f} MiB')
         start = perf_counter()
+        last = start
         def show(label):
+            nonlocal last
+            now = perf_counter()
             rss = getrusage(RUSAGE_SELF).ru_maxrss/1024
             print(f'{label}: {size:.2f} MiB/file, peak {rss:.1f} MiB ({rss/size:.2f}x), '
-                  f'{perf_counter()-start:.2f}s', flush=True)
+                  f'{now-last:.3f}s phase, {now-start:.3f}s total', flush=True)
+            last = now
             return rss
         show('spot loaded')
         for e in sorted(m.files):
@@ -71,12 +89,25 @@ def measure(root):
                 rows = m.contract(e,'CE',23200+i*50)
                 assert len(rows)==8250
         t = m.spot.index[10]
+        show('64 contract requests')
+        signal = Signal(t,t,'CE',None,dict(high=24100,low=23900))
+        for phase in ('cold','cached'):
+            m.select(signal,{},m.spot.at[t,'open'])
+            show('select '+phase)
+        end = m.spot.index[-365]
+        event = Signal(end,end,'CE',None,signal.alert)
+        for phase in ('cold','cached'):
+            with patch.object(iv_regime_mr.ema5_bb,'signals',return_value=[event]):
+                result = StrategyResult('iv',m.symbol,'1')
+                list(iv_regime_mr.signals(m,dict(lookback=21,coverage=1,percentile=60),result))
+                assert not result.skips
+            show('iv_regime_mr '+phase)
         trade = execute(m,Signal(t,t,'CE',None,dict(high=24100,low=23900)),
                         dict(timeframe='5m',intraday=True,hold=1),StrategyResult('bench',m.symbol,'1'))
         if trade.fields['expiry_date'] != min(m.files):
             raise AssertionError('Wrong expiry')
         print(m.chain.cache_info(),m.contract.cache_info())
-        if show('64 contract requests + full trade') > 3*size:
+        if show('full trade') > 3*size:
             raise SystemExit('RSS exceeds 3x one file')
 
 
@@ -86,12 +117,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--generate',type=Path)
     parser.add_argument('--measure',type=Path)
+    parser.add_argument('--layout',choices=['strike','timestamp'],default='strike')
     args = parser.parse_args()
     if args.generate:
-        generate(args.generate)
+        generate(args.generate,args.layout)
     elif args.measure:
         measure(args.measure)
     else:
-        with TemporaryDirectory() as temp:
-            for phase in ('--generate','--measure'):
-                subprocess.run([sys.executable,'-m','backtest.benchmark_options',phase,temp],check=True)
+        for layout in ('strike','timestamp'):
+            print(layout+' sorted',flush=True)
+            with TemporaryDirectory() as temp:
+                for phase in ('--generate','--measure'):
+                    subprocess.run([sys.executable,'-m','backtest.benchmark_options',phase,temp,
+                                    '--layout',layout],check=True)

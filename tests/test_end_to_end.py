@@ -3,9 +3,11 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import shutil
 import subprocess
 import sys
 import unittest
+from uuid import uuid4
 import pandas as pd
 from backtest.config_loader import load
 from backtest.data_loader import session
@@ -15,9 +17,11 @@ from backtest.run_all import run,MODULES
 
 class EndToEnd(unittest.TestCase):
     def test_synthetic(self):
+        root = Path('results')/f'synthetic-test-{uuid4().hex}'
+        self.addCleanup(lambda: shutil.rmtree(root) if root.exists() else None)
         output = subprocess.check_output([sys.executable,'-m','backtest.run_all',
-                                          '--mode','synthetic','--seed','42'],text=True)
-        root = Path(output.strip().splitlines()[-1])
+                                          '--mode','synthetic','--seed','42','--run-id',root.name],text=True)
+        assert Path(output.strip().splitlines()[-1]).resolve()==root.resolve()
         assert 'Variant error' not in output
         assert (root/'summary.md').exists()
         assert 'MISSING_EARNINGS_CALENDAR' in (root/'missing_data_report.md').read_text()
@@ -71,6 +75,10 @@ grid:
   exit: [r2]
   strike: [atm]
 """)
+                (root/'NIFTY50'/'options').rename(root/'held_options')
+                run(args,root,root/'no_options',c,db)
+                skips = pd.read_csv(root/'no_options'/'ema5_bb'/'skipped_trades.csv')
+                assert skips.reason.tolist()==['NO_OPTION_FILES']
                 args.mode = c['mode'] = 'stage0'
                 run(args,root,root/'stage0',c,db)
                 rows = pd.read_csv(root/'stage0'/'ema5_bb'/'trades.csv')

@@ -25,7 +25,8 @@ def signals(m,p,result):
             if p['stop']=='midpoint':
                 stop = (a.high+a.low)/2
             gap = b.open>a.high or b.open<a.low
-            yield Signal(b.Index,b.Index if gap else b.Index+MIN,side,stop,a.to_dict())
+            yield Signal(b.Index,b.Index if gap else b.Index+MIN,side,stop,a.to_dict(),
+                         size_from_stop=p['stop']=='midpoint')
             count += 1
             if count>=p['max_trades']:
                 break

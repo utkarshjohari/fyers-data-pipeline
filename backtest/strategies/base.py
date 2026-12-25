@@ -12,6 +12,7 @@ class Signal:
     alert: dict
     streak: int = 0
     required_dte: int | None = None
+    size_from_stop: bool = False
 
 
 @dataclass

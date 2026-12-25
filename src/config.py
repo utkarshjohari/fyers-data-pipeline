@@ -24,3 +24,4 @@ MAX_REQ_PER_MIN = 300
 YEARS_BACK = 5
 STRIKE_RANGE = 5  # ATM +/- 5 strikes
 CHUNK_DAYS = 90   # Safely under Fyers' 100-day intraday cap
+MONTHLY_LOOKBACK_DAYS = 45  # Calendar days before expiry, including roll overlap

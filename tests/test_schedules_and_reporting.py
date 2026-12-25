@@ -37,6 +37,8 @@ def test_bank(expiry,expected):
 @pytest.mark.parametrize('symbol,expiry,eod,old,new',[
     ('NIFTY50','2025-03-27','2024-12-26',25,75),
     ('BANKNIFTY','2025-03-26','2024-12-24',15,30),
+    ('BANKNIFTY','2025-09-25','2025-04-24',30,35),
+    ('BANKNIFTY','2025-12-30','2025-04-24',30,35),
     ('NIFTY50','2026-03-31','2025-12-30',75,65),
     ('BANKNIFTY','2026-03-31','2025-12-30',35,30)])
 def test_existing_quarterlies(symbol,expiry,eod,old,new):

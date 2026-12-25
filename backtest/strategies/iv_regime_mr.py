@@ -1,7 +1,57 @@
+from datetime import timedelta
+
 import pandas as pd
+
 from . import ema5_bb
 from ..options_engine import MIN
-from ..schema_adapter import Missing
+from ..schema_adapter import Missing, TZ
+
+
+def nearest(rows, spot):
+    distance = (rows.strike - spot.reindex(rows.index)).abs()
+    return rows.loc[distance.eq(distance.groupby(level=0).transform('min'))].copy()
+
+
+def atm_iv(m, expiry):
+    """Keep only nearest strikes per batch, then resolve ties across batches."""
+    key = ('atm_iv',expiry)
+    if key in m.features:
+        return m.features[key]
+    frame,_ = m.chain(expiry)
+    spot = m.spot.close
+    if isinstance(frame,pd.DataFrame):
+        rows = nearest(frame[['strike','iv']],spot) if 'iv' in frame else pd.DataFrame(index=frame.index.unique())
+    else:
+        names = {name.lower():name for name in frame.columns}
+        columns = []
+        for field in ('timestamp','strike','iv'):
+            name = next((names[k.lower()] for k in [field,*m.cfg['aliases'][field]]
+                         if k.lower() in names),None)
+            if name is None and field!='iv':
+                raise Missing('MISSING_COLUMN',field)
+            source = '"' + name.replace('"','""') + '"' if name else 'NULL'
+            columns.append(f'{source} AS "{field}"')
+        candidates = []
+        for batch in frame.project(','.join(columns)).to_arrow_reader(65536):
+            part = batch.to_pandas()
+            ts = part.pop('timestamp')
+            if pd.api.types.is_numeric_dtype(ts):
+                ts = pd.to_datetime(ts,unit=m.cfg['epoch_unit'],utc=True)
+            else:
+                ts = pd.to_datetime(ts)
+                if ts.dt.tz is None:
+                    raise Missing('INVALID_TIMEZONE')
+            part.index = ts.dt.tz_convert(TZ)
+            part = part.apply(pd.to_numeric,errors='coerce')
+            candidates.append(nearest(part,spot))
+        rows = nearest(pd.concat(candidates),spot) if candidates else pd.DataFrame()
+    if 'iv' in rows:
+        valid = rows.iv.gt(0) & rows.iv.lt(float('inf'))
+        series = rows.iv.groupby(level=0).mean().where(valid.groupby(level=0).all())
+    else:
+        series = pd.Series(index=rows.index,dtype=float)
+    m.features[key] = series
+    return series
 
 
 def signals(m,p,result):
@@ -23,16 +73,12 @@ def signals(m,p,result):
                 for expiry in sorted(m.files):
                     if expiry<t.date():
                         continue
-                    rows = m.subset(expiry,'timestamp',t-MIN)
-                    if rows.empty:
-                        continue
-                    if 'iv' not in rows:
+                    if expiry > t.date()+timedelta(days=p.get('iv_max_calendar_days',45)):
                         break
-                    price = m.spot.at[t-MIN,'close']
-                    atm = rows[(rows.strike-price).abs()==(rows.strike-price).abs().min()]
-                    if not atm.empty and atm.iv.gt(0).all():
-                        values[t] = atm.iv.mean()
-                    break
+                    series = atm_iv(m,expiry)
+                    if t-MIN in series.index:
+                        values[t] = series.at[t-MIN]
+                        break
             current = values[s.entry]
             past = pd.Series([values[d+clock] for d in history],dtype=float).dropna()
             if pd.isna(current) or len(past)<p['coverage']*p['lookback']:

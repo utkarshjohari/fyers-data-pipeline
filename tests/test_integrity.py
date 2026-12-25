@@ -255,7 +255,10 @@ class Integrity(Fixture):
         with patch('backtest.strategies.iv_regime_mr.ema5_bb.signals',return_value=[event]):
             assert list(iv(self.m,p,self.r))==[event]
             chain.at[t,'iv'] = .9
+            self.m.features.clear()
+            assert list(iv(self.m,p,self.r))==[event]
             chain.at[t-MIN,'iv'] = .15
+            self.m.features.clear()
             assert not list(iv(self.m,p,self.r))
 
     def test_tie_real_quotes(self):
@@ -275,5 +278,27 @@ class Integrity(Fixture):
             simulate(m,lambda *_:[pair],p,self.r)
             by_side = {r['direction']:r for r in self.r.trades}
             assert by_side['CE']['trail_at']==self.t
-            assert by_side['CE']['exit_reason']=='option_hard_sl'
+            assert by_side['CE']['exit_reason']=='credit_target'
             assert by_side['PE']['exit_reason']=='option_hard_sl'
+
+        row = contracts['CE'][self.t]
+        contracts['CE'][self.t] = row._replace(high=3*row.open)
+        for pair in (legs,legs[::-1]):
+            self.r.trades.clear()
+            simulate(m,lambda *_:[pair],p,self.r)
+            assert len(self.r.trades)==2
+            for trade in self.r.trades:
+                assert trade['exit_ts_ist']==self.t
+                assert trade['exit_reason']=='option_hard_sl'
+                assert trade['exit_option_price_raw']==2*trade['entry_fill_price']
+
+        # A leg that survives the trigger bar can stop at breakeven a minute later.
+        contracts['CE'][self.t] = row._replace(low=.9*row.open)
+        contracts['CE'][self.t+MIN] = row._replace(open=.9*row.open,low=.8*row.open)
+        contracts['CE'][self.t+2*MIN] = row._replace(high=3*row.open)
+        self.r.trades.clear()
+        simulate(m,lambda *_:[legs],p,self.r)
+        ce,pe = self.r.trades
+        assert pe['exit_ts_ist']==self.t
+        assert ce['exit_ts_ist']==self.t+MIN
+        assert ce['exit_option_price_raw']==ce['entry_fill_price']

@@ -1,11 +1,16 @@
 import json
 import sqlite3
-import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import pandas as pd
 from fyers_apiv3 import fyersModel
-import config
+if __package__:
+    from . import config
+    from .fetch_common import deduplicate, paced_call
+else:
+    import config
+    from fetch_common import deduplicate, paced_call
 
 def load_symbols():
     with open(config.ROOT_DIR / "symbols.json") as f:
@@ -31,8 +36,12 @@ def init_db():
     conn.commit()
     return conn
 
+def today_ist() -> date:
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
 def get_chunks(years_back: int, chunk_days: int):
-    end = datetime.now(timezone.utc).date()
+    end = today_ist()
     start = end - timedelta(days=365 * years_back)
     chunks = []
     # Align to a fixed grid so only the newest partial chunk grows daily.
@@ -47,6 +56,7 @@ def get_chunks(years_back: int, chunk_days: int):
 def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / "spot_1m.parquet"
+    today = today_ist().isoformat()
     chunks = get_chunks(config.YEARS_BACK, config.CHUNK_DAYS)
     all_frames = []
     pending = []
@@ -60,7 +70,7 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             "SELECT 1 FROM spot_chunks WHERE symbol=? AND range_from=? AND range_to=?",
             (fyers_symbol, r_from, r_to),
         ).fetchone()
-        if done:
+        if done and r_to < today:
             continue
 
         payload = {
@@ -71,14 +81,7 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             "range_to": r_to,
             "cont_flag": "1",
         }
-        t0 = time.time()
-        resp = fyers.history(data=payload)
-        elapsed = time.time() - t0
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-
-        if resp.get("code") == -429 or "429" in str(resp.get("message", "")):
-            raise RuntimeError(f"Rate limit hit: {resp}. Stopping immediately to avoid daily lockout.")
+        resp = paced_call(fyers.history, payload, min_interval)
 
         if resp.get("s") == "ok" and resp.get("candles"):
             df = pd.DataFrame(
@@ -98,8 +101,7 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
 
     if pending and all_frames:
         merged = (
-            pd.concat(all_frames, ignore_index=True)
-            .drop_duplicates(subset=["timestamp"])
+            deduplicate(pd.concat(all_frames, ignore_index=True), ["timestamp"], out_file)
             .sort_values("timestamp")
             .reset_index(drop=True)
         )
@@ -112,6 +114,8 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
             tmp_file.unlink(missing_ok=True)
         print(f"[{name}] Saved {len(merged):,} total rows -> {out_file}")
 
+    # Publish growing chunks even though they must be requested again.
+    pending = [row for row in pending if row[2] < today]
     if pending:
         with conn:
             conn.executemany(
@@ -120,6 +124,8 @@ def fetch_symbol(fyers, conn, name: str, fyers_symbol: str, out_dir: Path):
 
 
 def main():
+    if not config.CLIENT_ID.strip() or not config.ACCESS_TOKEN.strip():
+        raise RuntimeError("Set FYERS_CLIENT_ID and FYERS_ACCESS_TOKEN before running.")
     fyers = fyersModel.FyersModel(
         client_id=config.CLIENT_ID,
         token=config.ACCESS_TOKEN,

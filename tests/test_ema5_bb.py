@@ -60,3 +60,11 @@ class EMA(Fixture):
             assert row['exit_fill_price']==500+slip(m.cfg,500)
         finally:
             prices[t] = original
+
+    def test_warmup(self):
+        for field in ('upper','lower','ema5'):
+            machine = Machine({})
+            bar = dict(close=25,low=20,high=26,upper=15,lower=5,ema5=10)
+            bar[field] = float('nan')
+            machine.complete(bar)
+            assert not machine.active_alert

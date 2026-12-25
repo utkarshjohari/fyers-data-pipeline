@@ -34,6 +34,8 @@ class Machine:
     def complete(self, bar):
         if not bar.get('is_valid_bar', not bar.get('is_partial_bar', False)):
             return
+        if any(np.isnan(bar[key]) for key in ('upper','lower','ema5')):
+            return
         close = bar['close']
         wick = self.p.get('clearance_mode','wick') == 'wick'
         bear = (bar['low'] if wick else close) > max(bar['upper'],bar['ema5'])

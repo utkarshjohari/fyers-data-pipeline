@@ -76,6 +76,7 @@ def benchmark(m,r,p,seed,max_attempts=None):
                 if e!=row['expiry_date'] or abs(q.delta-delta)>.05:
                     failures['EXPIRY_OR_DELTA'] += 1
                     continue
+                selection_warnings = trial.skips.copy()
                 trial.skips.clear()
                 control = execute(m,signal,params,trial,'random').fields
             except Missing as err:
@@ -84,6 +85,7 @@ def benchmark(m,r,p,seed,max_attempts=None):
             control['matched_id'] = row['trade_id']
             control['trade_id'] += '-'+row['trade_id']
             r.trades.append(control)
+            r.skips.extend(w for w in selection_warnings if w not in trial.skips)
             r.skips.extend(trial.skips)
             break
         else:
@@ -213,6 +215,7 @@ def run(args,root,path,c,db):
             eligible.add(m.symbol)
             if args.mode!='stage0' and not m.files:
                 skips.append(SkipRecord('NO_OPTION_FILES',m.symbol,m.spot.index[0],name,'all','No expiries'))
+                continue
             spot_seen = set()
             for key,p in configs.items():
                 stages = ['spot'] if args.mode=='stage0' else (['spot','options'] if name=='ema5_bb' else ['options'])

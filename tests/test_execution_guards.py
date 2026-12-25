@@ -1,5 +1,7 @@
 from dataclasses import replace
 from datetime import date
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -47,14 +49,20 @@ class Guards(Fixture):
 
     def test_zero_exit(self):
         prices = pd.DataFrame({key:[0,.05] for key in OHLC})
-        checked = validate_prices(prices,True)
+        checked = validate_prices(prices,True)[OHLC]
         assert checked.iloc[0].isna().all() and checked.iloc[1].eq(.05).all()
         e,_,k,_,_ = self.m.select(self.s,self.p,self.m.spot.at[self.t,'open'])
-        quotes = self.m.contract(e,'CE',k)
-        t = self.t+5*MIN
-        quotes[t] = quotes[t]._replace(open=0,low=0)
-        with pytest.raises(Missing) as err:
-            execute(self.m,self.s,self.p,self.r)
+        with TemporaryDirectory() as temp:
+            path = Path(temp)/'NIFTY50'
+            (path/'options').mkdir(parents=True)
+            self.m.spot.to_parquet(path/'spot_1m.parquet')
+            frame = pd.read_parquet(self.m.files[e])
+            t = self.t+5*MIN
+            frame.loc[(frame.timestamp==t)&(frame.strike==k)&(frame.option_type=='CE'),OHLC] = 0
+            frame.to_parquet(path/'options'/self.m.files[e].name)
+            with pytest.raises(Missing) as err:
+                execute(Market(self.db,path,self.cfg),self.s,self.p,self.r)
+            assert err.value.ts==t
         assert err.value.code=='CORRUPT_ZERO_EXIT'
 
     def test_replay_warnings(self):
@@ -73,9 +81,12 @@ class Guards(Fixture):
             p = self.p|dict(days=5,time='09:25',hard_sl=2)
             pair = next(source.signals(self.m,p,self.r))
             assert pair[0].alert['high']==pair[0].alert['low']
-            for s in pair:
-                r = execute(self.m,s,p,self.r).fields
-                assert r['num_lots']==min(10,int(15000/(r['entry_fill_price']*r['lot_size'])))
+            self.r.trades.clear()
+            simulate(self.m,lambda *_:[pair],p,self.r)
+            assert len(self.r.trades)==2
+            for r in self.r.trades:
+                assert r['num_lots']==min(10,int(7500/(r['entry_fill_price']*r['lot_size'])))
+            self.r.busy = None
 
     def test_earnings(self):
         self.m.spot = self.m.spot.iloc[:1]
@@ -116,17 +127,20 @@ class Guards(Fixture):
             original = dict(entry_ts_ist=t,trade_id='x',direction='CE',entry_spot=100,
                             initial_spot_stop=105,alert_high=105,alert_low=99,entry_delta=.3,expiry_date=1)
             self.r.trades = [original]
+            self.r.skips.clear()
             calls = []
             def select(s,*args):
                 calls.append(s)
                 if len(calls)==1:
                     raise Missing('MISSING_OPTION_BAR')
+                args[-1].log(s.entry,'PARTIAL_GREEKS_NA','unavailable delta','warning')
                 return 1,None,None,SimpleNamespace(delta=.3),None
             self.m.select = select
             with patch('backtest.run_all.execute',return_value=SimpleNamespace(fields={'trade_id':'y'})):
                 benchmark(self.m,self.r,self.p,42,max_attempts=2)
             assert len(calls)==2 and all(s.entry<t and s.stop==125 for s in calls)
-            assert self.r.trades[-1]['matched_id']=='x' and not self.r.skips
+            assert self.r.trades[-1]['matched_id']=='x'
+            assert [w.reason for w in self.r.skips]==['PARTIAL_GREEKS_NA']
 
     def test_random_exhaustion(self):
         r = execute(self.m,replace(self.s,stop=10200),self.p,self.r).fields
@@ -148,7 +162,11 @@ class Guards(Fixture):
         assert option_dates(self.db,[m.files[e]],m.cfg)==set(m.spot.index.date)
         m.clear()
         m.chain = lambda expiry:(self.db.read_parquet(str(m.files[expiry]),hive_partitioning=False),None)
-        assert execute(m,self.s,self.p,self.r).fields==expected
+        with patch.object(m,'subset',wraps=m.subset) as subset:
+            assert execute(m,self.s,self.p,self.r).fields==expected
+            lookup = m.select(self.s,self.p,m.spot.at[self.t,'open'])[-1]
+            assert lookup.index.is_monotonic_increasing
+            assert sum(call.args[1]=='timestamp' for call in subset.call_args_list)==1
         assert m.subset(e,'timestamp',self.t-MIN*200).empty
 
     def test_iv_rejects_zero(self):
@@ -181,3 +199,46 @@ class Guards(Fixture):
                 stock_extreme_fade,'gaps',return_value=[self.s]):
             assert not list(stock_extreme_fade.signals(self.m,dict(earnings=True,gap=.02),self.r))
         assert self.r.skips[-1].reason=='EARNINGS_BLACKOUT'
+
+    def test_lazy_iv_one_pass(self):
+        from backtest.strategies import iv_regime_mr
+        m = self.m
+        e = min(m.files)
+        expected = iv_regime_mr.atm_iv(m,e)
+        m.clear()
+        m.files = {e:m.files[e],date(2026,1,1):None}
+        relation = self.db.read_parquet(str(m.files[e]),hive_partitioning=False)
+        events = [replace(self.s,entry=m.spot.index[i]) for i in (760,761)]
+        with patch.object(m,'chain',return_value=(relation,None)) as chain, patch.object(
+                iv_regime_mr.ema5_bb,'signals',return_value=events):
+            for _ in range(2):
+                list(iv_regime_mr.signals(m,dict(coverage=1,lookback=2,percentile=60),self.r))
+            actual = iv_regime_mr.atm_iv(m,e)
+            pd.testing.assert_series_equal(actual.sort_index(),expected.sort_index(),check_freq=False)
+            m.features['atm_iv',e] = actual.drop(m.spot.index[9])
+            list(iv_regime_mr.signals(m,dict(coverage=1,lookback=2,percentile=60),self.r))
+            chain.assert_called_once_with(e)
+            assert self.r.skips[-1].reason=='MISSING_IV'
+
+    def test_configured_session_gap(self):
+        import numpy as np
+        m = self.m
+        t = m.spot.index[374]
+        absent = m.spot.index[375].date()
+        m.spot = m.spot.drop(m.spot.index[375:750])
+        s = replace(self.s,trigger=t,entry=t)
+        p = self.p|dict(intraday=False)
+        m.cfg['holidays'] = ['2025-01-01']
+        m.calendar = np.busdaycalendar(holidays=m.cfg['holidays'])
+        with pytest.raises(Missing,match='missing_minutes=375'):
+            execute(m,s,p,self.r,'spot')
+        m.calendar = np.busdaycalendar(holidays=[absent])
+        assert execute(m,s,p,self.r,'spot').fields['exit_ts_ist']==m.spot.index[379]
+
+    def test_midpoint_sizing(self):
+        p = self.p|dict(timeframe='15m',stop='midpoint',max_trades=1)
+        s = next(orb_option_sell.signals(self.m,p,self.r))
+        distance = abs(self.m.spot.at[s.entry,'open']-s.stop)
+        with patch('backtest.options_engine.size',return_value=1) as size:
+            execute(self.m,s,p,self.r,'spot')
+        assert size.call_args.args[2]==distance

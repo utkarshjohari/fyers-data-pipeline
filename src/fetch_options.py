@@ -3,15 +3,19 @@ import csv
 import json
 import re
 import sqlite3
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Dict, List, Set, Tuple
 
 import pandas as pd
 from fyers_apiv3 import fyersModel
-import config
+if __package__:
+    from . import config
+    from .fetch_common import deduplicate, paced_call
+else:
+    import config
+    from fetch_common import deduplicate, paced_call
 
 def load_buckets():
     with open(config.ROOT_DIR / "symbols.json") as f:
@@ -47,6 +51,9 @@ def init_db() -> sqlite3.Connection:
                 CHECK (status IN ('complete', 'partial_error', 'error', 'no_data_only'))
             """)
             conn.execute("UPDATE option_expiries SET status='partial_error' WHERE rows > 0")
+    if "window_start" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE option_expiries ADD COLUMN window_start TEXT")
     return conn
 
 
@@ -60,17 +67,13 @@ def log_missing(underlying: str, expiry_date: str, contract: str, reason: str):
         writer.writerow([underlying, expiry_date, contract, reason])
 
 
-def paced_call(fn, payload: dict, min_interval: float) -> dict:
-    """Calls a Fyers SDK method with pacing and stops immediately on rate-limit errors."""
-    t0 = time.time()
-    resp = fn(payload)
-    elapsed = time.time() - t0
-    if elapsed < min_interval:
-        time.sleep(min_interval - elapsed)
-
-    if resp.get("code") == -429 or "429" in str(resp.get("message", "")):
-        raise RuntimeError(f"Rate limit hit: {resp}. Stopping immediately to avoid daily lockout.")
-    return resp
+def option_list(resp: dict, field: str) -> List[str]:
+    node = resp
+    for key in ("data", field, "options"):
+        if not isinstance(node, dict):
+            return []
+        node = node.get(key)
+    return [item for item in node if isinstance(item, str)] if isinstance(node, list) else []
 
 
 def fetch_expiry_dates(fyers, symbol: str, years_back: int, min_interval: float) -> List[str]:
@@ -90,8 +93,12 @@ def fetch_expiry_dates(fyers, symbol: str, years_back: int, min_interval: float)
         }
         resp = paced_call(fyers.expiry_dates, payload, min_interval)
         if resp.get("code") == 200 or resp.get("s") == "ok":
-            opts = resp.get("data", {}).get("expiry_dates", {}).get("options", [])
-            expiries.update(opts)
+            opts = option_list(resp, "expiry_dates")
+            for item in opts:
+                try:
+                    expiries.add(date.fromisoformat(item).isoformat())
+                except ValueError:
+                    print(f"[{symbol}] Warning invalid expiry date in {cur}->{nxt}")
         elif resp.get("s") != "no_data":
             print(f"[{symbol}] Warning fetching expiries {cur}->{nxt}: {resp}")
         cur = nxt + timedelta(days=1)
@@ -195,15 +202,14 @@ def fetch_contract_1m(
 
 def save_expiry(frames, out_file):
     merged = (
-        pd.concat(frames, ignore_index=True)
-        .drop_duplicates(subset=["timestamp", "symbol"])
-        .sort_values(["timestamp", "strike", "option_type"])
+        deduplicate(pd.concat(frames, ignore_index=True), ["timestamp", "symbol"], out_file)
+        .sort_values(["option_type", "strike", "timestamp"])
         .reset_index(drop=True)
     )
     with NamedTemporaryFile(dir=out_file.parent, delete=False) as tmp:
         temp_path = Path(tmp.name)
     try:
-        merged.to_parquet(temp_path, index=False, compression="zstd")
+        merged.to_parquet(temp_path, index=False, compression="zstd", engine="pyarrow", row_group_size=8192)
         temp_path.replace(out_file)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -211,7 +217,8 @@ def save_expiry(frames, out_file):
 
 
 def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
-               bucket_dir: Path, retry_no_data=False, max_expiries=None) -> int:
+               bucket_dir: Path, retry_no_data=False, max_expiries=None,
+               monthly_lookback_days=config.MONTHLY_LOOKBACK_DAYS) -> int:
     spot_file = bucket_dir / "spot_1m.parquet"
     if not spot_file.exists():
         print(f"[{name}] Skipping — {spot_file} not found. Run fetch_spot.py first.")
@@ -227,6 +234,10 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
     expiries = fetch_expiry_dates(fyers, underlying, config.YEARS_BACK, min_interval)
     print(f"[{name}] Found {len(expiries)} expired options expiry dates.")
 
+    # Use the last listed expiry only for download coverage. A partial
+    # current month may be missing later weeklies, so wait for month end.
+    current_month = datetime.now(timezone.utc).strftime("%Y-%m")
+    monthlies = {e[:7]: e for e in expiries if e[:7] < current_month}
     attempted = 0
     skip = {"complete"} if retry_no_data else {"complete", "no_data_only"}
     prev_expiry = None
@@ -234,18 +245,24 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         if max_expiries is not None and attempted >= max_expiries:
             break
         checkpoint = conn.execute(
-            "SELECT status FROM option_expiries WHERE underlying=? AND expiry_date=?",
+            "SELECT status, window_start FROM option_expiries WHERE underlying=? AND expiry_date=?",
             (underlying, expiry),
         ).fetchone()
-        if checkpoint and checkpoint[0] in skip:
-            prev_expiry = expiry
-            continue
-
         # Nearest weekly window: day after previous expiry through current expiry
         if prev_expiry:
             win_start = (datetime.fromisoformat(prev_expiry).date() + timedelta(days=1)).isoformat()
         else:
             win_start = (datetime.fromisoformat(expiry).date() - timedelta(days=7)).isoformat()
+        original_start = win_start
+        monthly_only = name != "NIFTY50" and (name != "BANKNIFTY" or expiry >= "2024-11-20")
+        if monthly_only or monthlies.get(expiry[:7]) == expiry:
+            start = datetime.fromisoformat(expiry).date() - timedelta(days=monthly_lookback_days)
+            win_start = min(win_start, start.isoformat())
+        covered = (checkpoint[1] if checkpoint else None) or original_start
+        expanding = win_start < covered
+        if checkpoint and checkpoint[0] in skip and not expanding:
+            prev_expiry = expiry
+            continue
         win_end = expiry
 
         spot_window = spot[(spot["date_str"] >= win_start) & (spot["date_str"] <= win_end)]
@@ -261,7 +278,8 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             existing = pd.read_parquet(out_file)
             if not existing.empty:
                 expiry_frames.append(existing)
-                saved.update(existing["symbol"])
+                if not expanding:
+                    saved.update(existing["symbol"])
 
         contracts_resp = paced_call(
             fyers.history_underlying_symbols,
@@ -273,7 +291,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         if has_errors:
             log_missing(underlying, expiry, "ALL", f"contracts_error:{contracts_resp.get('code')}")
         else:
-            symbols = contracts_resp.get("data", {}).get("contracts", {}).get("options", [])
+            symbols = option_list(contracts_resp, "contracts")
             targets = select_atm_contracts(spot_window, symbols, config.STRIKE_RANGE)
 
         for sym, strike, opt_type in dict.fromkeys(targets):
@@ -301,9 +319,9 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         with conn:
             conn.execute(
                 """INSERT OR REPLACE INTO option_expiries
-                   (underlying, expiry_date, contracts_fetched, rows, status)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (underlying, expiry, count, total_rows, status),
+                   (underlying, expiry_date, contracts_fetched, rows, status, window_start)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (underlying, expiry, count, total_rows, status, covered if has_errors else min(covered,win_start)),
             )
         print(f"[{name}] expiry={expiry} {status}: {count} contracts, {total_rows:,} rows")
         prev_expiry = expiry
@@ -315,12 +333,17 @@ def main():
     parser.add_argument("--retry-no-data", action="store_true", help="Retry no_data_only expiries")
     parser.add_argument("--only-bucket", choices=BUCKETS, metavar="NAME")
     parser.add_argument("--max-expiries", type=int, help="Limit expiry attempts across all buckets")
+    parser.add_argument("--monthly-lookback-days", type=int, default=config.MONTHLY_LOOKBACK_DAYS,
+                        help="Minimum calendar days before monthly expiry (default %(default)s, "
+                             "0 disables overlap). More history increases API and disk usage.")
     args = parser.parse_args()
+    if args.monthly_lookback_days < 0:
+        parser.error("--monthly-lookback-days must be nonnegative")
     remaining = args.max_expiries
     if remaining is not None and remaining < 1:
         parser.error("--max-expiries must be positive")
 
-    if not config.CLIENT_ID or not config.ACCESS_TOKEN:
+    if not config.CLIENT_ID.strip() or not config.ACCESS_TOKEN.strip():
         raise RuntimeError("Set FYERS_CLIENT_ID and FYERS_ACCESS_TOKEN in .env before running.")
 
     fyers = fyersModel.FyersModel(
@@ -336,7 +359,7 @@ def main():
             if args.only_bucket and name != args.only_bucket:
                 continue
             attempted = run_bucket(fyers, conn, name, underlying, bucket_dir,
-                                   args.retry_no_data, remaining)
+                                   args.retry_no_data, remaining, args.monthly_lookback_days)
             if remaining is not None:
                 remaining -= attempted
                 if remaining == 0:

@@ -8,5 +8,7 @@ defaults:
   monthly: true
   exit: time_stop
   earnings: true
+  # Entry filter only. For 1D hold=5 use pre >= 5 to exclude entries
+  # two to five sessions before earnings that could hold through the event.
   earnings_blackout_pre_sessions: 1
   earnings_blackout_post_sessions: 1

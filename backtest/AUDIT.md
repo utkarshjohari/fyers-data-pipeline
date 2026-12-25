@@ -5,7 +5,7 @@ All checks use invented prices. The supplied lot and fee schedules were applied 
 ## Time, inputs and signals
 
 - A completed bar is available at its exclusive close. A 09:15–09:19 alert can break at 09:20. A gap through the level enters at that open. An intraminute break enters at the next minute's open. A 09:15 option entry requires a snapshot from 15:29 of the prior observed spot session. This may be stale after a holiday. The chosen strike must also have an entry quote.
-- The old adapter silently removed out-of-session rows, while direct resampling could generate invalid bars. Both paths now log OUT_OF_SESSION_DROPPED counts and restrict timestamps to [09:15, 15:30) IST. This excludes evening Muhurat rows by time. Special sessions inside normal hours require a calendar. The adapter converts epoch seconds and zone-aware timestamps to IST, rejects naive timestamps and preserves contract symbols. Invalid OHLC rows are treated as missing minutes.
+- The old adapter silently removed out-of-session rows, while direct resampling could generate invalid bars. Both paths now log OUT_OF_SESSION_DROPPED counts and restrict timestamps to [09:15, 15:30) IST. This excludes evening Muhurat rows by time. Special sessions inside normal hours require a calendar. The adapter converts epoch seconds and zone-aware timestamps to IST, rejects naive timestamps and preserves contract symbols. Nonpositive option OHLC during execution raises CORRUPT_ZERO_EXIT. Other invalid OHLC rows are treated as missing minutes.
 - DUPLICATE_BAR_DROPPED counts identical normalized records across the requested rows, including across Arrow batches. Spot keys use timestamp. Option keys add right and strike. Disagreement in OHLC, volume, contract symbol, open interest or Greeks raises DUPLICATE_BAR. Loader warnings use Python logging, outside the per-strategy skipped-trade files.
 - is_session_stub describes scheduled shortening. is_incomplete_bar compares observed valid minutes with scheduled minutes. is_partial_bar retains either condition for diagnostics. is_valid_bar excludes scheduled stubs and uses min_bar_coverage on 75m and 1D (default 0.90), with complete coverage elsewhere. A 374-minute day qualifies. Missing and stub bars do not age, cancel or replace swing alerts. Their observed minutes may still break an existing alert. Intraday state resets across sessions even if the closing bars are absent.
 - EMA and Bollinger exits previously used alert snapshots. They now use the last valid bar with close time at or before each minute. Stock gaps compare the 09:15 open with the last observed session's 15:29 close, require a positive prior close, and enter at 09:16. New stock positions use the first otherwise eligible expiry outside the physical guard. Existing positions exit when DTE reaches four or less under the default config.
@@ -14,9 +14,9 @@ All checks use invented prices. The supplied lot and fee schedules were applied 
 ## Execution and accounting
 
 - Gaps previously invalidated a trade on the first missing minute. SPOT_GAP_WARNING includes the prior timestamp, resumption timestamp and number of missing regular minutes. Time stops include these minutes. The default hard limit is five consecutive minutes. The separate option exit grace still applies. Missing observations do not establish whether a stop or target traded during the gap.
-- Full absent weekdays between observed sessions generate CALENDAR_GAP_WARNING and consume no holding minutes. An outage lasting an entire day is indistinguishable from an unconfigured holiday. Populate holidays to obtain reliable DTE, expiry eligibility and delivery guards. Expired and intraday positions cannot use a later session for a missing closing fill.
+- Full absent weekdays between observed sessions generate CALENDAR_GAP_WARNING. With a populated holiday calendar each absent trading session counts as 375 missing minutes against the gap limit and holding time. Otherwise the warning alone applies. An outage lasting an entire day is indistinguishable from an unconfigured holiday. Populate holidays to obtain reliable DTE, expiry eligibility and delivery guards. Expired and intraday positions cannot use a later session for a missing closing fill.
 - Delta selection drops individual unavailable deltas with PARTIAL_GREEKS_NA. No usable delta raises MISSING_GREEKS. Decimal boundary rounding and strike matching use small tolerances in units of the strike step. Risk-normalized sizing uses the configured delta fallback for directional signals. Stopless option signals use premium risk per leg. Fixed lots do not depend on width.
-- Simultaneous leg exits prioritize a hard stop regardless of list order. The other leg is replayed with a breakeven stop effective in that minute. This conservative stop-first convention assumes an intraminute order that one-minute OHLC cannot prove.
+- Simultaneous leg exits prioritize a hard stop regardless of list order. With `trail_other`, the surviving leg moves to breakeven starting the next minute after the first hard stop. Both original hard stops apply on the trigger bar, including when both are hit.
 - The old r_multiple_realized mixed units. spot_r_multiple uses signed raw underlying movement divided by initial spot-stop distance. option_r_multiple uses premium points after slippage and before charges divided by the initial estimate. An explicit option stop or absence of a spot stop uses entry fill times (hard stop multiple minus one). Otherwise the estimate is absolute entry delta times spot risk, with fallback_delta for absent or zero delta. Undefined R is null. option_risk_basis identifies the choice. entry_regime follows entry, expiry_regime follows contract expiry, falling back to entry for spot. Cutovers are inclusive on 2024-11-20 and 2025-09-01. Regimes label calendar eras.
 - The configured charge arithmetic uses two orders, sell-side STT, buy-side stamp duty, both sides for exchange, IPFT and SEBI, and GST on brokerage, exchange, IPFT and SEBI. No per-line rounding. Historical STT uses the sell date, current_2026 the latest configured row. Exchange and IPFT use each side’s trade date in historical mode. Lot tables use contract type, expiry and entry date. Stage 0 uses a monthly proxy expiring on the entry date. The synthetic checks verify arithmetic and boundaries only. Historical rates marked unverified and stock lot defaults need independent confirmation.
 - Overlapping variants previously inflated aggregate drawdown against one capital allocation. Daily curves now average across launched configurations (including cash for zero-trade variants), summing legs and symbols within each. Flat dates count, initial capital is a peak, and later exits remain in entry-based splits. Zero-trade curves have zero drawdown and undefined Sharpe. Sharpe uses annualized mean divided by sample standard deviation of daily realized P&L. These are realized curves without intratrade marking. Summary totals still pool trades.
@@ -43,8 +43,8 @@ The alert scan finds the first breach in each bar using arrays and keeps executi
 | `backtest/metrics.py` | Include idle variants, use symbol-session exposure capacity, and prevent nonpositive plateaus. |
 | `backtest/reporting.py` | Restrict split calendars, report denominators, export complete structured logs, bound Markdown and report control failures. |
 | `backtest/audit_spotcheck.py` | Reconstruct the effective Stage 0 stop, independently check lots and per-side fees, and request only the sampled contract. |
-| `backtest/strategies/iv_regime_mr.py` | Fetch completed-minute snapshots without loading a whole month and reject nonpositive ATM IV. |
-| `backtest/strategies/orb_option_sell.py` | Log fully absent as well as partial opening ranges. |
+| `backtest/strategies/iv_regime_mr.py` | Cache prior-minute ATM IV from one projected pass per expiry and reject nonpositive ATM IV. |
+| `backtest/strategies/orb_option_sell.py` | Size midpoint stops from the fill and log absent or partial opening ranges. |
 | `backtest/strategies/stock_extreme_fade.py` | Build the earnings window using configured holidays and weekdays. |
 | `backtest/benchmark_options.py` | Generate the monthly chain and measure the options worker in separate processes. |
 | `tests/test_costs_and_lots.py` | Make contract types explicit in existing tests. |
@@ -71,13 +71,13 @@ The alert scan finds the first breach in each bar using arrays and keeps executi
 + daily /= launched
 
 - self.contract = lru_cache(64)(self._contract)
-+ self.contract = lru_cache(8)(self._contract)
++ self.contract = lru_cache(16)(self._contract)
 + # Large files stay as filtered DuckDB relations in the two-expiry cache.
 ```
 
 ## Calendar and cost conventions
 
-The implementation uses the provided transition rules for NSE/FAOP/64625, 64672, 67372 and 70616. NIFTY50 weekly and monthly 75-unit expiries begin 2025-01-02 and 2025-02-27 respectively. The 65-unit schedules begin 2026-01-06 and 2026-01-27. BANKNIFTY uses its monthly schedule after weekly cessation. Missing type raises during the specified NIFTY split window from 2024-12-20 through 2025-02-26. The second supplied January 2025 interval is contained in that window. For existing March, June, September and December monthly expiries, entry dates before the supplied EOD revisions use the old size. The engine fixes units at entry. It does not model a position adjustment during a holding period spanning an EOD revision.
+The implementation uses the provided transition rules for NSE/FAOP/64625, 64672, 67372 and 70616. NIFTY50 weekly and monthly 75-unit expiries begin 2025-01-02 and 2025-02-27 respectively. The 65-unit schedules begin 2026-01-06 and 2026-01-27. BANKNIFTY uses its monthly schedule after weekly cessation. Under NSE/FAOP/67372, existing September and December 2025 quarterlies move from 30 to 35 on 2025-04-25. April through June monthlies remain at 30. Missing type raises during the specified NIFTY split window from 2024-12-20 through 2025-02-26. The second supplied January 2025 interval is contained in that window. For existing March, June, September and December monthly expiries, entry dates before the supplied EOD revisions use the old size. The engine fixes units at entry. It does not model a position adjustment during a holding period spanning an EOD revision.
 
 Populate `monthly_expiries` by symbol from an exchange calendar, or certify an entire month with `complete_expiry_months` before using the latest discovered expiry. For example, the following illustrates the two independent mechanisms.
 
@@ -92,7 +92,7 @@ In historical mode, exchange and IPFT use separate tables and each side’s trad
 
 ## Blind-spot review and interpretation
 
-- `short_strangle.py` takes the previous minute’s high and low. `expiry_day_decay.py` preserves them while attaching required DTE. This width can be zero. With risk normalization each stopless leg now budgets entry premium after slippage times (hard stop multiple minus one) times lot size. A pair can consume twice the per-leg target. Expensive contracts can still legitimately exceed the risk limit.
+- `short_strangle.py` takes the previous minute’s high and low. `expiry_day_decay.py` preserves them while attaching required DTE. This width can be zero. With risk normalization each stopless leg now budgets entry premium after slippage times (hard stop multiple minus one) times lot size. The engine divides target_risk_inr equally among legs, including on replay. Lots round down. A leg below one affordable lot causes the pair to be skipped.
 - ORB starts after the exclusive range close. IV percentiles use the preceding minute and earlier sessions only. The extra checks cover a missing opening range and invalid zero IV.
 - `tests/conftest.py` uses temporary synthetic Parquet and a class-scoped market. New execution tests construct a fresh market per test to isolate cache mutations. The module is `costs_and_lots.py`. No singular module was found.
 - Reviewed all six strategy YAMLs. EMA has separate intraday and swing frames. ORB uses 15m, 30m and 60m. IV uses prior-session lookbacks. Strangle and expiry-decay clocks follow the session open and use the previous minute. Stock fade uses monthly contracts and independent blackout settings. The blackout is entry-based, not a guarantee against an announcement later in a swing.
@@ -102,16 +102,10 @@ In historical mode, exchange and IPFT use separate tables and each side’s trad
 
 ## Non-spot memory check
 
-Run `python3 -m backtest.benchmark_options`. One synthetic month has 22 sessions × 375 minutes × 201 strikes × two rights = 3,316,500 rows. It includes OHLC, volume, OI, symbol, IV and Greeks. A second expiry path hard-links the same bytes to exercise two cache keys. Both paths use synthetic contents, grouped by contract. The reader has a fresh process and uses Linux ru_maxrss. Generation is excluded.
+Run `python3 -m backtest.benchmark_options`. One synthetic month has 22 sessions × 375 minutes × 201 strikes × two rights = 3,316,500 rows. It includes OHLC, volume, OI, symbol, IV and Greeks. Each layout uses two independent files with identical synthetic observations. A fresh Linux process measures each layout, excluding generation. The benchmark reports wall time and peak RSS for 64 contract loads, cold and cached selection, IV ranking for a fixed signal with 21 prior sessions, and a full trade. It fails above three times one file's size.
 
-| Measurement | Peak RSS | Multiple of one 245.68 MiB file |
-| --- | ---: | ---: |
-| Original eager reader, first expiry | 1,920.4 MiB | 7.82× |
-| Original reader, two expiries and 64 contracts | 2,991.3 MiB | 12.18× |
-| Revised reader, 64 contract requests and one full option trade | 283.0 MiB | 1.15× |
+Files over 16 MiB or 150,000 rows use DuckDB filters. Smaller files retain eager indexing. The market caches two chains, 16 contract histories and 64 pairs of selection timestamps. IV ranking reads projected columns once per expiry and caches the ATM series. This projection does not validate every OHLC or detect all duplicate conflicts. Run separate schema checks before relying on vendor files. Full-file checks can materialize an entire expiry.
 
-The final trade caused one additional contract miss. The two-entry expiry cache retained DuckDB relations and the contract cache retained eight histories. The benchmark fails above 3× one file. The normal engine switches to filtered reads above 16 MiB or 150,000 rows. Small files retain eager indexing. In the lazy path duplicate and price checks apply to requested rows. Unvisited rows require separate validation. Standalone full-file read and check-schema can still materialize a file. Use one process initially. There is no workers flag. Real row-group layouts, chains with many more strikes, larger finding logs, full grids, cold disk and multiple workers were not benchmarked.
+## Verification
 
-## Verification results
-
-The final verbose pytest run passed all 85 tests in 109.62 seconds, including the 37 earlier regressions. Compilation and Git whitespace checks passed. The seed-42 integration test ran all six strategies and produced five sampled audit receipts per strategy. It matched 789 of 792 random controls. The three exhausted controls had 45 expiry or delta mismatches. Full logs are in `results/verification/pytest-final.txt` and `results/verification/options_rss.txt` in this workspace.
+Run `pytest -v` for the offline regressions and synthetic end-to-end receipts. No synthetic benchmark certifies live data quality or full-grid runtime.

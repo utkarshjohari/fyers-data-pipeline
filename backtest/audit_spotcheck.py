@@ -116,7 +116,10 @@ def receipt(m,r):
     if not spot:
         prev = t-pd.Timedelta(minutes=1)
         if (t.hour,t.minute) == (9,15):
-            prev = m.spot.index[m.spot.index.get_loc(t)-1].normalize()+pd.Timedelta(minutes=929)
+            prior = m.spot.index.get_loc(t)-1
+            if prior < 0:
+                raise AssertionError('Missing previous session for opening quote')
+            prev = m.spot.index[prior].normalize()+pd.Timedelta(minutes=929)
         quote = frames['option'].loc[prev]
         delta = quote.get('delta')
         if pd.notna(delta):
@@ -128,7 +131,7 @@ def receipt(m,r):
         expected = opt.open
         if r.exit_reason=='option_hard_sl':
             hard = r.entry_fill_price*r.hard_sl_multiple
-            if pd.notna(r.trail_at) and u>=r.trail_at:
+            if pd.notna(r.trail_at) and u > r.trail_at:
                 hard = r.entry_fill_price
             expected = max(opt.open,hard)
         elif r.exit_reason=='credit_target':
@@ -188,7 +191,7 @@ def receipt(m,r):
         line(label+'_inr',f'{sell} × {sr} + {buy} × {br}',sell*sr+buy*br)
     taxable = sum(values[k+'_inr'] for k in ['brokerage','exchange_txn','ipft','sebi'])
     line('gst_inr',f"{taxable} × {c['gst']}",taxable*c['gst'])
-    fees = list(values.values())[2:]
+    fees = [v for k,v in values.items() if k not in ('gross_pnl_pts','gross_pnl_inr')]
     total = sum(fees)
     line('total_charges_inr',' + '.join(map(str,fees)),total)
     line('net_pnl_inr',f'{gross} - {total}',gross-total)

@@ -65,6 +65,7 @@ lots:
     monthly: {'1900-01-01': 25, '2023-07-27': 15, '2025-02-26': 30, '2025-07-31': 35, '2026-01-27': 30}
     revisions:
       - {from_expiry: '2025-03-01', effective: '2024-12-25', prior: 15}
+      - {from_expiry: '2025-09-01', effective: '2025-04-25', prior: 30}
       - {from_expiry: '2026-03-01', effective: '2025-12-31', prior: 35}
 stock_lot_sizes: {}
 sizing: fixed_lots
@@ -83,6 +84,6 @@ futures_view: false
 strike_range: 5
 # Shorter frames and opening ranges require complete coverage.
 min_bar_coverage: 0.90
-# Consecutive missing minutes within observed sessions. Whole absent dates
-# are calendar warnings because holidays may be absent from holidays above.
+# Include 375 minutes per missing trading day when holidays is populated.
+# Without a calendar, whole absent weekdays only generate warnings.
 max_spot_gap_minutes: 5

@@ -13,7 +13,7 @@ Run commands from the repository root. The scripts need no build step.
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install fyers-apiv3 python-dotenv requests numpy pandas pyarrow
+python -m pip install fyers-apiv3 python-dotenv requests numpy pandas pyarrow duckdb pyyaml pytest
 ```
 
 For live downloads, set `FYERS_CLIENT_ID`, `FYERS_SECRET_KEY`, and `FYERS_REDIRECT_URI` in `.env`. Run `python src/auth.py` and save the printed token as `FYERS_ACCESS_TOKEN` in the same file. Keep tokens and redirect URLs containing authorization codes out of logs and pull requests.
