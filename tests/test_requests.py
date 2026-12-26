@@ -104,3 +104,16 @@ def test_nested_validation_and_retry_scope():
     api.history.return_value = dict(s='error',code=-50,data=[{'details':['STANDARD PLAN LIMIT']}])
     with pytest.raises(Fatal):
         client.history({})
+
+
+@pytest.mark.parametrize('message', [
+    'invalid explanation', 'bad delimiter', 'unlimited', 'date range limit',
+    'Date range limit exceeded', 'date-range limit exceeded'])
+def test_parameter_limit_words(message):
+    api = Mock()
+    client = MarketClient(api, Mock())
+    api.history.return_value = dict(code=-50, message=message)
+    assert client.history({})['s'] == 'error'
+    api.history.return_value = dict(code=-50, message=message, data=['Daily limit exceeded'])
+    with pytest.raises(Fatal):
+        client.history({})

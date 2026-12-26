@@ -132,10 +132,12 @@ class MarketClient:
             quota_text = message
             if code.startswith('-') or resp.get('s') == 'error' or (status and status >= 400):
                 quota_text += ' ' + ' '.join(error_strings(resp.get('data'))).lower()
+            # Date range validation can say "limit exceeded" alongside real quota errors.
+            quota_text = re.sub(r'\bdate[ -]range\s+limits?\b', ' ', quota_text)
             fatal = (status in (401,403,429) or code in {
                 '429','-429','-360','-8','-15','-16','-17','401','-352','403'}
-                or re.search(r'quota|rate.?limit|too many requests|limit exceeded|\b429\b',quota_text)
-                or (code == '-50' and re.search('limit|plan',quota_text))
+                or re.search(r'quota|rate.?limit|too many requests|\blimit exceeded|\b429\b',quota_text)
+                or (code == '-50' and re.search(r'\b(?:limits?|plans?)\b',quota_text))
                 or re.search('invalid (access )?token|token.*(expired|invalid)|unauthorized|permission denied',message))
             server = (status is not None and 500 <= status < 600) or bool(re.fullmatch(r'5\d\d',code))
             retry = self.network or server or (code == '-99' and TRANSIENT.search(message))
