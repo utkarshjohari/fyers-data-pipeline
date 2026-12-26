@@ -201,7 +201,7 @@ def fetch_contract_1m(
             df["strike"] = strike
             df["option_type"] = opt_type
             frames.append(df)
-        elif resp.get("s") == "no_data":
+        elif resp.get("s") == "no_data" or (resp.get("s") == "ok" and resp.get("candles") == []):
             pass
         else:
             code = resp.get("code", "unknown")

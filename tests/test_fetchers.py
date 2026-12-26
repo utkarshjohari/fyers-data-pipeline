@@ -258,3 +258,14 @@ def test_january_history_floor(state,monkeypatch,capsys):
         assert fetch_options.run_bucket(*args)==0
     assert 'BEFORE_MIN_HISTORY_DATE' in capsys.readouterr().out
     assert pd.read_csv(state/'expiries_NIFTY50.csv').expiry.tolist()==['2021-12-30',expiry]
+
+
+def test_empty_option_candles():
+    api = Mock()
+    api.fno_historical_data.side_effect = [
+        dict(s='ok', candles=[]), dict(s='ok', candles=None), dict(s='ok')]
+    args = (api, 'X', 100, 'CE', '2024-10-01', '2024-10-31')
+    assert fetch_options.fetch_contract_1m(*args).empty
+    for _ in range(2):
+        with pytest.raises(fetch_options.ContractAPIError):
+            fetch_options.fetch_contract_1m(*args)
