@@ -72,6 +72,7 @@ def sanitized(value):
     if isinstance(value,list):
         return [sanitized(v) for v in value]
     if isinstance(value,str):
+        value = re.sub(r'eyJ[\w-]+\.[\w-]+\.[\w-]+', '[REDACTED]', value)
         return re.sub(r'(?i)(?:https?://\S+|bearer\s+\S+|(?:token|secret|auth_code)=\S+)',
                       '[REDACTED]',value)
     return value

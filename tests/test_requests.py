@@ -150,3 +150,12 @@ def test_invalid_request_not_retried(error):
     with pytest.raises(error):
         MarketClient(api, Mock(), sleep=Mock()).history({})
     assert api.history.call_count == 1
+
+
+def test_redact_raw_jwt(caplog):
+    api = Mock()
+    token = 'eyJfake_header.body-123.signature_456'
+    api.history.return_value = dict(code=-50, message='bad input', data=[f'APP-100:{token}'])
+    response = MarketClient(api, Mock()).history(dict(detail=token))
+    assert token not in caplog.text
+    assert response['data'] == ['APP-100:[REDACTED]']
