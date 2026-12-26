@@ -242,3 +242,15 @@ class Guards(Fixture):
         with patch('backtest.options_engine.size',return_value=1) as size:
             execute(self.m,s,p,self.r,'spot')
         assert size.call_args.args[2]==distance
+
+    def test_earnings_calendar_location(self):
+        reference = self.root/'reference'
+        reference.mkdir(exist_ok=True)
+        (reference/'earnings_calendar.csv').write_text(f'symbol,date\nDEMO,{self.t.date()}\n')
+        self.m.symbol = 'DEMO'
+        params = dict(earnings=True, gap=.02)
+        with patch.object(stock_extreme_fade, 'gaps', return_value=[self.s]):
+            self.m.path = self.root/'data'/'stocks'/'DEMO'
+            assert not list(stock_extreme_fade.signals(self.m, params, self.r))
+            self.m.path = self.root/'synthetic'/'stocks'/'DEMO'
+            assert list(stock_extreme_fade.signals(self.m, params, self.r)) == [self.s]

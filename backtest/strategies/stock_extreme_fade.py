@@ -24,7 +24,10 @@ def gaps(m,p,result):
 def signals(m,p,result):
     blackout = set()
     if p.get('earnings'):
-        file = m.path.parents[1]/'reference'/'earnings_calendar.csv'
+        root = m.path.parents[1]
+        if root.name == 'data' and m.path.parent.name == 'stocks':
+            root = root.parent
+        file = root/'reference'/'earnings_calendar.csv'
         try:
             calendar = pd.read_csv(file)
             dates = pd.to_datetime(calendar.loc[calendar.symbol==m.symbol,'date'])
