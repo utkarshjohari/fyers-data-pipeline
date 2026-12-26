@@ -111,3 +111,16 @@ entire process immediately. A mid-expiry stop publishes fetched contracts
 with status partial. After resolving the cause, repeat the original command.
 Saved contracts covering the requested window are reused. Empty responses
 from an interrupted batch are requested again.
+
+### Risk basis for action dates
+
+Sizing and delta-based option R convert the adjusted entry distance to
+contract units using the entry date and selected expiry. The adjusted spot
+series still drives stops, targets, breakeven and spot R. Premium hard stops,
+credit targets and trailing premium stops already use option quotes.
+
+The overnight test covers a continuing contract with exchange-adjusted
+strikes. The engine assumes the same contract identity and lot count through
+exit. It does not reconstruct demerger settlements, early termination or
+mid-hold changes of strike or quantity. Flag any such receipt for manual
+review before relying on it. Trade-level settlement remains outside Phase 1.

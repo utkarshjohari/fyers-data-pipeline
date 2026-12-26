@@ -326,7 +326,9 @@ def execute(m,s,p,result,stage='options',trail_at=None):
     if not spot_only and s.stop is None:
         premium_risk = fill*(p.get('hard_sl',c['hard_sl'])-1)
     width = abs(entry-s.stop) if s.size_from_stop and s.stop is not None else a['high']-a['low']
-    lots = size(c,units,width,delta,premium_risk)
+    # Only delta-based risk crosses from adjusted spot into premium units.
+    factor = 1.0 if spot_only else traded(m.actions,m.symbol,t,e,1.0)
+    lots = size(c,units,width*factor,delta,premium_risk)
     if lots < 1:
         raise Missing('RISK_LIMIT')
     qty = lots*units
@@ -476,7 +478,7 @@ def execute(m,s,p,result,stage='options',trail_at=None):
     if not spot_only:
         option_risk = (fill*(p.get('hard_sl',c['hard_sl'])-1)
                        if 'hard_sl' in p or stop is None
-                       else abs(delta or c['fallback_delta'])*risk)
+                       else abs(delta or c["fallback_delta"])*risk*factor)
     ident = f'{result.strategy}/{result.config_id}/{m.symbol}/{stage}/{t}/{s.side}'
     return Trade(dict(trade_id=sha1(ident.encode()).hexdigest()[:20],strategy=result.strategy,
         config_id=result.config_id,symbol=m.symbol,direction=s.side,stage=stage,expiry_date=e,
