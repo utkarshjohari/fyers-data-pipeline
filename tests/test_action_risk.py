@@ -60,3 +60,13 @@ class ActionRisk(Fixture):
             trade = SimpleNamespace(**self.trade(factor))
             assert trade.option_risk_basis == 'delta'
             assert 'net_pnl_inr' in receipt(self.market, trade)
+
+    def test_missing_previous_spot_with_split(self):
+        m = Market(self.db, self.root/'stocks'/'DEMO', self.cfg)
+        m.actions = {'DEMO': {'2025-10-01': ('split', 2, 'unadjusted')}}
+        m.spot[OHLC] = m.spot[OHLC] / 2
+        prev = m.spot.index[9]
+        m.spot = m.spot.drop(prev)
+        m.select(self.s, self.p, m.spot.at[self.t, 'open'], self.r)
+        assert any(s.reason == 'PARITY_CHECK_UNAVAILABLE' and s.timestamp == prev
+                   and s.severity == 'warning' for s in self.r.skips)

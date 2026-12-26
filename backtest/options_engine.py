@@ -210,7 +210,7 @@ class Market:
                 raise Missing('MISSING_OPTION_BAR',str(prev),prev)
             key = (e,prev)
             if key not in self.parity_cache:
-                ref = traded(self.actions,self.symbol,prev,e,self.spot.close.get(prev))
+                ref = traded(self.actions,self.symbol,prev,e,self.spot.close.get(prev, np.nan))
                 threshold = self.cfg['parity_threshold']['stock' if self.stock else 'index']
                 self.parity_cache[key] = parity(df.loc[prev:prev],ref,threshold)
             reason = self.parity_cache[key]
