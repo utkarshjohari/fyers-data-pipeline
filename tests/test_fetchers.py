@@ -232,3 +232,29 @@ def test_engine_failed_checkpoint(state):
         m = Market(db,state/'data/NIFTY50',cfg)
         with pytest.raises(Missing,match='PARITY_FAILED_EXPIRY'):
             m.chain(min(m.files))
+
+
+def test_january_history_floor(state,monkeypatch,capsys):
+    expiry = '2022-01-27'
+    monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:['2021-12-30',expiry])
+    days = pd.bdate_range('2022-01-01',expiry,tz='Asia/Kolkata')
+    times = days[days.day!=26] + pd.Timedelta('9h15m')
+    pd.DataFrame(dict(timestamp=times,close=100)).to_parquet(state/'spot_1m.parquet')
+    api = Mock()
+    api.history_underlying_symbols.return_value = dict(s='ok',data=dict(
+        contracts=dict(options=['X22JAN100CE','X22JAN100PE'])))
+    starts = []
+    def fetch(api,symbol,strike,side,start,end):
+        starts.append(start)
+        return pd.DataFrame(dict(timestamp=times,symbol=symbol,strike=strike,
+                                 option_type=side,close=10,volume=1))
+    monkeypatch.setattr(fetch_options,'fetch_contract_1m',fetch)
+    with closing(fetch_options.init_db()) as db:
+        args = (api,db,'NIFTY50','X',state)
+        fetch_options.run_bucket(*args)
+        assert starts == ['2022-01-01']*2
+        assert db.execute('SELECT expiry_date,window_start,status FROM option_expiries').fetchall()==[
+            (expiry,'2022-01-01','complete')]
+        assert fetch_options.run_bucket(*args)==0
+    assert 'BEFORE_MIN_HISTORY_DATE' in capsys.readouterr().out
+    assert pd.read_csv(state/'expiries_NIFTY50.csv').expiry.tolist()==['2021-12-30',expiry]

@@ -282,6 +282,9 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         if monthly_only or monthlies.get(expiry[:7]) == expiry:
             start = datetime.fromisoformat(expiry).date() - timedelta(days=monthly_lookback_days)
             win_start = min(win_start, start.isoformat())
+        if win_start < config.MIN_HISTORY_DATE:
+            print(name,expiry,'LOOKBACK_CLAMPED',win_start,'->',config.MIN_HISTORY_DATE)
+            win_start = config.MIN_HISTORY_DATE
         windows = {sym:(start,state) for sym,start,state in conn.execute(
             "SELECT symbol,window_start,status FROM contract_windows WHERE underlying=? AND expiry=?",
             (underlying,expiry))}
@@ -291,7 +294,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         win_end = expiry
         out_file = options_dir / f"expiry={expiry}.parquet"
         spot_window = spot[spot.date_str.between(win_start,win_end)]
-        expected = set(pd.bdate_range(win_start,win_end).strftime('%Y-%m-%d')) - set(settings['holidays'])
+        expected = config.expected_sessions(win_start,win_end,settings['holidays'])
         missing = expected - set(spot_window.date_str)
         if missing:
             log_missing(underlying,expiry,'ALL','PARTIAL_SPOT '+','.join(sorted(missing)))
@@ -429,6 +432,10 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
 
     prev_expiry = None
     for expiry in expiries:
+        if expiry < config.MIN_HISTORY_DATE:
+            print(name,expiry,'BEFORE_MIN_HISTORY_DATE')
+            prev_expiry = expiry
+            continue
         if (from_date and expiry < from_date) or (to_date and expiry > to_date):
             prev_expiry = expiry
             continue
@@ -507,7 +514,7 @@ def main():
             incomplete = conn.execute(
                 '''SELECT expiry_date,status FROM option_expiries
                    WHERE underlying=? AND expiry_date BETWEEN ? AND ? AND status NOT IN ('complete','parity_unavailable') ''',
-                (underlying,str(args.from_date or date.min),str(args.to_date or date.max))).fetchall()
+                (underlying,max(config.MIN_HISTORY_DATE,str(args.from_date or date.min)),str(args.to_date or date.max))).fetchall()
             failed.extend((name,*row) for row in incomplete)
             if remaining is not None:
                 remaining -= attempted

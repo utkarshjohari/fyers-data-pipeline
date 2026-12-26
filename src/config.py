@@ -2,6 +2,11 @@ from pathlib import Path
 import os
 from dotenv import load_dotenv
 
+if __package__:
+    from .history_settings import MIN_HISTORY_DATE, expected_sessions
+else:
+    from history_settings import MIN_HISTORY_DATE, expected_sessions
+
 load_dotenv()
 
 ROOT_DIR = Path(__file__).resolve().parent.parent

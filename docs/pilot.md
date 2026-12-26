@@ -124,3 +124,12 @@ strikes. The engine assumes the same contract identity and lot count through
 exit. It does not reconstruct demerger settlements, early termination or
 mid-hold changes of strike or quantity. Flag any such receipt for manual
 review before relying on it. Trade-level settlement remains outside Phase 1.
+
+### First supported history window
+
+The shared MIN_HISTORY_DATE is 2022-01-01. The 2022-01-27 monthly
+expiry starts on January 1, only 26 calendar days before expiry instead
+of 45. The downloader and quality report require no 2021 sessions.
+LOOKBACK_CLAMPED identifies a shortened window. BEFORE_MIN_HISTORY_DATE
+identifies excluded expiries or older rows in local files. The discovery
+CSV retains the full list, and the quality report leaves Parquet unchanged.

@@ -27,3 +27,22 @@ def test_quality(tmp_path):
     df = pd.read_csv(tmp_path/'out/NIFTY50_2025-08-28.csv')
     assert df.minutes.sum()==1 and df.duplicates.sum()==1 and df.zero_prices.sum()==2
     assert df.non_divisible.sum()==1 and '2025-08-26' in set(df.day)
+
+
+def test_quality_history_floor(tmp_path,capsys):
+    from backtest.data_quality import report
+    folder = tmp_path/'NIFTY50'
+    (folder/'options').mkdir(parents=True)
+    dates = pd.to_datetime(['2021-12-31 09:15','2022-01-03 09:15']).tz_localize('Asia/Kolkata')
+    pd.DataFrame(dict(timestamp=dates[1:],close=100)).to_parquet(folder/'spot_1m.parquet')
+    bars = pd.DataFrame(dict(timestamp=dates,symbol='X',option_type='CE',strike=100,
+                            open=1,high=1,low=1,close=1,volume=1))
+    bars.to_parquet(folder/'options/expiry=2022-01-27.parquet')
+    out = tmp_path/'out'
+    report(folder,out,load(),{}, {'2022-01-27':'2021-12-13'})
+    summary = pd.read_csv(out/'NIFTY50_summary.csv').iloc[0]
+    assert summary.start=='2022-01-01'
+    assert '2021' not in summary.missing_spot_days
+    assert '2022-01-04' in summary.missing_spot_days
+    assert pd.read_csv(out/'NIFTY50_2022-01-27.csv').day.min()=='2022-01-03'
+    assert 'BEFORE_MIN_HISTORY_DATE' in capsys.readouterr().out

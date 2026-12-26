@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 
 import duckdb
+from src.history_settings import MIN_HISTORY_DATE, expected_sessions
 from src.actions import converted, load_actions, width, INDICES, expiry_parity
 from .config_loader import load, ROOT
 from .costs_and_lots import lot
@@ -59,6 +60,9 @@ def report(folder, output, cfg, actions, windows=None):
     summary = []
     for file in sorted((folder/'options').glob('expiry=*.parquet')):
         expiry = file.stem.split('=')[1]
+        if expiry < MIN_HISTORY_DATE:
+            print(symbol,expiry,'BEFORE_MIN_HISTORY_DATE')
+            continue
         with duckdb.connect() as db:
             db.execute("SET TimeZone='Asia/Kolkata'")
             rows = db.read_parquet(str(file),hive_partitioning=False).df()
@@ -69,7 +73,17 @@ def report(folder, output, cfg, actions, windows=None):
         if not start:
             print(symbol,expiry,'WINDOW_START_UNKNOWN using first observed option day')
             start = rows.day.min()
-        expected = set(pd.bdate_range(start,expiry).strftime('%Y-%m-%d')) - set(cfg['holidays'])
+        if start < MIN_HISTORY_DATE:
+            print(symbol,expiry,'LOOKBACK_CLAMPED',start,'->',MIN_HISTORY_DATE)
+            start = MIN_HISTORY_DATE
+        early = rows.day < MIN_HISTORY_DATE
+        if early.any():
+            print(symbol,expiry,'BEFORE_MIN_HISTORY_DATE',int(early.sum()),'rows')
+            rows = rows.loc[~early].copy()
+            if rows.empty:
+                print(symbol,expiry,'NO_IN_RANGE_OPTION_ROWS')
+                continue
+        expected = expected_sessions(start,expiry,cfg['holidays'])
         days = sorted(expected | {d for d in sessions if start<=d<=expiry} | set(rows.day))
         monthly = expiry in cfg['monthly_expiries'].get(symbol,[])
         sizes = {}
