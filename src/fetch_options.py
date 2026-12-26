@@ -17,11 +17,11 @@ from fyers_apiv3 import fyersModel
 if __package__:
     from .actions import converted, load_actions, expiry_parity, width
     from . import config
-    from .fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan
+    from .fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal, sanitized
 else:
     from actions import converted, load_actions, expiry_parity, width
     import config
-    from fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan
+    from fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan, Fatal, sanitized
 
 def load_buckets():
     with open(config.ROOT_DIR / "symbols.json") as f:
@@ -266,13 +266,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
     if not any((not from_date or e>=from_date) and (not to_date or e<=to_date) for e in expiries):
         raise RuntimeError(f'ZERO_EXPIRIES_IN_RANGE {name}')
     skip = {'complete','no_data_only','parity_unavailable'}
-    prev_expiry = None
-    for expiry in expiries:
-        if (from_date and expiry < from_date) or (to_date and expiry > to_date):
-            prev_expiry = expiry
-            continue
-        if max_expiries is not None and attempted >= max_expiries:
-            break
+    def process_expiry(expiry, prev_expiry):
         checkpoint = conn.execute(
             "SELECT status, window_start, radius, action_signature FROM option_expiries WHERE underlying=? AND expiry_date=?",
             (underlying, expiry),
@@ -306,23 +300,19 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             checkpoint = None
         if checkpoint and checkpoint[0]=='parity_failed' and not allow_parity_fetch and not expanding:
             print(name,expiry,'PARITY_FAILED_EXPIRY')
-            prev_expiry = expiry
-            continue
+            return 0
         if (not missing and checkpoint and checkpoint[0] in skip and not expanding
                 and (checkpoint[2] or 0) >= radius
                 and (checkpoint[0]=='no_data_only' or out_file.exists()) and not retry_no_data):
             print(f'[{name}] {expiry} CHECKPOINT_REUSED {checkpoint[0]}')
-            prev_expiry = expiry
-            continue
-        attempted += 1
+            return 0
         if spot_window.empty:
             with conn:
                 conn.execute("""INSERT INTO option_expiries VALUES (?,?,0,0,'partial_spot',?,?,0,?)
                     ON CONFLICT(underlying,expiry_date) DO UPDATE SET status='partial_spot'""",
                     (underlying,expiry,win_start,radius,signature))
             print(f'[{name}] {expiry} partial_spot NO_SPOT_ROWS')
-            prev_expiry = expiry
-            continue
+            return 1
         expiry_frames = []
         saved = set()
         if out_file.exists():
@@ -362,12 +352,23 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                         (underlying,expiry,len(saved),sum(map(len,expiry_frames)),win_start,radius,signature))
                 log_missing(underlying,expiry,'ALL',reason)
                 print(name,expiry,reason)
-                prev_expiry = expiry
-                continue
+                return 1
         if not targets and not has_errors:
             log_missing(underlying,expiry,'ALL','NO_VALID_CONTRACTS')
             has_errors = True
         no_data = 0
+        def publish(progress):
+            count, total_rows = save_expiry(expiry_frames, out_file) if expiry_frames else (0, 0)
+            with conn:
+                conn.executemany("INSERT OR REPLACE INTO contract_windows VALUES (?,?,?,?,?)",progress)
+                conn.execute(
+                    """INSERT OR REPLACE INTO option_expiries
+                       (underlying, expiry_date, contracts_fetched, rows, status, window_start, radius, no_data_contracts, action_signature)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (underlying, expiry, count, total_rows, 'partial', win_start,radius,no_data,signature),
+                )
+            return count,total_rows
+
         for sym, strike, opt_type in dict.fromkeys(targets):
             if sym in windows and windows[sym][0] <= win_start:
                 state = windows[sym][1]
@@ -380,9 +381,18 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                 df = fetch_contract_1m(
                     fyers, sym, strike, opt_type, win_start, win_end
                 )
-            except ContractAPIError as exc:
+            except Fatal as exc:
+                try:
+                    publish([row for row in updates if row[-1]=='saved'])
+                except Exception as save_error:
+                    raise Fatal(f'{exc} PARTIAL_SAVE_FAILED {type(save_error).__name__}') from save_error
+                log_missing(underlying,expiry,sym,f'FATAL {sanitized(str(exc))}')
+                raise
+            except Exception as exc:
                 has_errors = True
-                log_missing(underlying, expiry, sym, str(exc))
+                reason = f'{type(exc).__name__} {sanitized(str(exc))}'
+                log_missing(underlying, expiry, sym, reason)
+                print(name,expiry,sym,reason)
                 continue
             updates.append((underlying,expiry,sym,win_start,'no_data' if df.empty else 'saved'))
             if df.empty:
@@ -391,7 +401,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             else:
                 expiry_frames.append(df)
 
-        count, total_rows = save_expiry(expiry_frames, out_file) if expiry_frames else (0, 0)
+        count,total_rows = publish(updates)
         if missing:
             status = 'partial_spot'
         elif has_errors:
@@ -399,14 +409,6 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         else:
             status = "complete" if count else "no_data_only"
 
-        with conn:
-            conn.executemany("INSERT OR REPLACE INTO contract_windows VALUES (?,?,?,?,?)",updates)
-            conn.execute(
-                """INSERT OR REPLACE INTO option_expiries
-                   (underlying, expiry_date, contracts_fetched, rows, status, window_start, radius, no_data_contracts, action_signature)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (underlying, expiry, count, total_rows, 'partial', win_start,radius,no_data,signature),
-            )
         if count:
             bars = pd.read_parquet(out_file).set_index('timestamp')
             stats = expiry_parity(bars,ref,name,settings)
@@ -423,6 +425,29 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             conn.execute('UPDATE option_expiries SET status=? WHERE underlying=? AND expiry_date=?',
                          (status,underlying,expiry))
         print(f"[{name}] expiry={expiry} {status}: {count} contracts, {no_data} no_data, {total_rows:,} rows")
+        return 1
+
+    prev_expiry = None
+    for expiry in expiries:
+        if (from_date and expiry < from_date) or (to_date and expiry > to_date):
+            prev_expiry = expiry
+            continue
+        if max_expiries is not None and attempted >= max_expiries:
+            break
+        try:
+            attempted += process_expiry(expiry,prev_expiry)
+        except Fatal:
+            raise
+        except Exception as exc:
+            attempted += 1
+            reason = f'{type(exc).__name__} {sanitized(str(exc))}'
+            print(name,expiry,'EXPIRY_ERROR',reason)
+            log_missing(underlying,expiry,'ALL',reason)
+            with conn:
+                conn.execute('''INSERT INTO option_expiries(underlying,expiry_date,status)
+                    VALUES (?,?,'error') ON CONFLICT(underlying,expiry_date) DO UPDATE
+                    SET status=CASE WHEN option_expiries.rows>0 THEN 'partial_error' ELSE 'error' END''',
+                    (underlying,expiry))
         prev_expiry = expiry
     return attempted
 
@@ -462,14 +487,23 @@ def main():
     fyers = MarketClient(sdk,limiter)
     conn = init_db()
     failed = []
+    buckets = []
     try:
         for name, (underlying, bucket_dir) in BUCKETS.items():
             if args.only_bucket and name != args.only_bucket:
                 continue
-            attempted = run_bucket(fyers, conn, name, underlying, bucket_dir,
-                                   args.retry_no_data, remaining, args.monthly_lookback_days,
-                                   args.from_date and args.from_date.isoformat(),
-                                   args.to_date and args.to_date.isoformat(),args.allow_parity_fetch)
+            try:
+                attempted = run_bucket(fyers, conn, name, underlying, bucket_dir,
+                                       args.retry_no_data, remaining, args.monthly_lookback_days,
+                                       args.from_date and args.from_date.isoformat(),
+                                       args.to_date and args.to_date.isoformat(),args.allow_parity_fetch)
+            except Fatal:
+                raise
+            except Exception as exc:
+                reason = f'{type(exc).__name__} {sanitized(str(exc))}'
+                buckets.append((name,reason))
+                log_missing(underlying,'ALL','ALL',reason)
+                continue
             incomplete = conn.execute(
                 '''SELECT expiry_date,status FROM option_expiries
                    WHERE underlying=? AND expiry_date BETWEEN ? AND ? AND status NOT IN ('complete','parity_unavailable') ''',
@@ -481,8 +515,9 @@ def main():
                     break
     finally:
         conn.close()
-    if failed:
-        print('INCOMPLETE_EXPIRIES',failed)
+    print('FAILED_BUCKETS',buckets)
+    print('FAILED_EXPIRIES',failed)
+    if failed or buckets:
         raise SystemExit(1)
 
 

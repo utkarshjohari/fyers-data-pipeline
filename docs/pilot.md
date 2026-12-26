@@ -99,3 +99,13 @@ Use --allow-parity-fetch (alias --retry-parity-failed) for investigation.
 The override retains the post-download parity test. Editing the symbol's
 action records invalidates the cached evaluation. Re-run the downloader
 before using the new assumptions. Restart the engine to reload checkpoints.
+
+### Interrupted option downloads
+
+Review FAILED_BUCKETS and FAILED_EXPIRIES after each run, then inspect
+state/missing_data.csv for contract details. A nonzero exit can accompany
+successful later downloads. Fatal quota or authentication failures stop the
+entire process immediately. A mid-expiry stop publishes fetched contracts
+with status partial. After resolving the cause, repeat the original command.
+Saved contracts covering the requested window are reused. Empty responses
+from an interrupted batch are requested again.
