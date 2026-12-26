@@ -1,7 +1,9 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from backtest.audit_spotcheck import receipt
 from backtest.options_engine import Market, execute
 from backtest.schema_adapter import OHLC
 from backtest.synthetic import generate
@@ -30,6 +32,7 @@ class ActionRisk(Fixture):
             late = m.spot.index[370]
             signal = replace(signal,trigger=late,entry=late)
         params = self.p | dict(intraday=False,hold=80) if overnight else self.p
+        self.market = m
         return execute(m,signal,params,self.r).fields
 
     def test_factor_invariant_sizing(self):
@@ -51,3 +54,9 @@ class ActionRisk(Fixture):
         assert str(adjusted['exit_ts_ist'].date()) == '2025-08-22'
         assert adjusted['num_lots'] == base['num_lots']
         assert adjusted['option_r_multiple'] == pytest.approx(base['option_r_multiple'])
+
+    def test_action_receipts(self):
+        for factor in (1, 2, 5):
+            trade = SimpleNamespace(**self.trade(factor))
+            assert trade.option_risk_basis == 'delta'
+            assert 'net_pnl_inr' in receipt(self.market, trade)

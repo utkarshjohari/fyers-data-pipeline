@@ -1,6 +1,7 @@
 import math
 import statistics
 import pandas as pd
+from src.actions import traded
 from .schema_adapter import OHLC
 from .costs_and_lots import lot, effective
 
@@ -162,6 +163,7 @@ def receipt(m,r):
             premium_risk = a*(r.hard_sl_multiple-1)
         else:
             premium_risk = risk*abs(delta if pd.notna(delta) and delta else c['fallback_delta'])
+            premium_risk *= traded(m.actions, r.symbol, t, expiry, 1.0)
         if premium_risk:
             check(r.option_r_multiple,pts/premium_risk,'option R',1e-7)
         elif pd.notna(r.option_r_multiple):
