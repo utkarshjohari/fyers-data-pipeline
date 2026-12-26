@@ -9,6 +9,7 @@ from src.history_settings import MIN_HISTORY_DATE, expected_sessions
 from src.actions import converted, load_actions, width, INDICES, expiry_parity
 from .config_loader import load, ROOT
 from .costs_and_lots import lot
+from .schema_adapter import rename_columns
 import numpy as np
 import pandas as pd
 
@@ -49,7 +50,7 @@ def report(folder, output, cfg, actions, windows=None):
     output.mkdir(parents=True,exist_ok=True)
     symbol = folder.name
     modes = targets()
-    spot = pd.read_parquet(folder/'spot_1m.parquet').set_index('timestamp').sort_index()
+    spot = rename_columns(pd.read_parquet(folder/'spot_1m.parquet'), cfg).set_index('timestamp').sort_index()
     if not spot.index.is_unique:
         raise ValueError(f'SPOT_DUPLICATES {symbol} {spot.index.duplicated().sum()}')
     if spot.index.tz is None:
@@ -66,6 +67,7 @@ def report(folder, output, cfg, actions, windows=None):
         with duckdb.connect() as db:
             db.execute("SET TimeZone='Asia/Kolkata'")
             rows = db.read_parquet(str(file),hive_partitioning=False).df()
+        rows = rename_columns(rows, cfg)
         if rows.empty:
             raise ValueError(f'EMPTY_OPTION_FILE {file}')
         rows['day'] = rows.timestamp.dt.strftime('%Y-%m-%d')

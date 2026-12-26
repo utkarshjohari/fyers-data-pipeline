@@ -20,7 +20,7 @@ def regular_session(frame):
     return kept
 
 
-def adapt(df, cfg, options=False):
+def rename_columns(df, cfg):
     names = {s.lower(): s for s in df}
     rename = {}
     for key, aliases in cfg['aliases'].items():
@@ -31,6 +31,11 @@ def adapt(df, cfg, options=False):
     df = df.rename(columns=rename)
     if not df.columns.is_unique:
         raise Missing('AMBIGUOUS_COLUMN')
+    return df
+
+
+def adapt(df, cfg, options=False):
+    df = rename_columns(df, cfg)
     keys = ['timestamp'] + (OPTION if options else [])
     missing = set(keys + OHLC).difference(df)
     if missing:

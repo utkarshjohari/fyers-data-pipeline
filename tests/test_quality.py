@@ -46,3 +46,18 @@ def test_quality_history_floor(tmp_path,capsys):
     assert '2022-01-04' in summary.missing_spot_days
     assert pd.read_csv(out/'NIFTY50_2022-01-27.csv').day.min()=='2022-01-03'
     assert 'BEFORE_MIN_HISTORY_DATE' in capsys.readouterr().out
+
+
+def test_quality_delta_alias(tmp_path):
+    from backtest.data_quality import report
+
+    folder = tmp_path/'NIFTY50'
+    (folder/'options').mkdir(parents=True)
+    t = pd.Timestamp('2025-08-28 09:15', tz='Asia/Kolkata')
+    pd.DataFrame(dict(timestamp=[t], close=100)).to_parquet(folder/'spot_1m.parquet')
+    bars = pd.DataFrame(dict(timestamp=[t], symbol='X', option_type='CE', strike=100,
+                             open=1, high=1, low=1, close=1, volume=75, Delta=.30))
+    bars.to_parquet(folder/'options/expiry=2025-08-28.parquet')
+    report(folder, tmp_path/'out', load(), {})
+    summary = pd.read_csv(tmp_path/'out/NIFTY50_summary.csv')
+    assert summary.at[0, 'delta0.30'] == .5
