@@ -13,6 +13,10 @@ class Fatal(RuntimeError):
 
 
 LIMITS = {'prime': (10,500,500000), 'standard': (5,50,5000)}
+RETRYABLE_NETWORK_ERRORS = (
+    requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError,
+    requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError,
+)
 TRANSIENT = re.compile(
     r'something went wrong|unexpected error|time[ -]?out|timed out|bad gateway|'
     r'internal server error|service unavailable|gateway error|\b50[0234]\b', re.I)
@@ -93,7 +97,7 @@ class MarketClient:
             kwargs['allow_redirects'] = False
             try:
                 response = send(method,*args,**kwargs)
-            except (requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError) as exc:
+            except RETRYABLE_NETWORK_ERRORS as exc:
                 # The SDK catches exceptions and can return an empty -99.
                 self.network = type(exc).__name__
                 raise
@@ -119,7 +123,7 @@ class MarketClient:
             self.status = self.network = None
             try:
                 resp = fn(data=payload)
-            except (requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError) as exc:
+            except RETRYABLE_NETWORK_ERRORS as exc:
                 self.network = type(exc).__name__
                 resp = {}
             if self.network:

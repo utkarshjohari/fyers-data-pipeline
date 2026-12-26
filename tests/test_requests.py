@@ -117,3 +117,36 @@ def test_parameter_limit_words(message):
     api.history.return_value = dict(code=-50, message=message, data=['Daily limit exceeded'])
     with pytest.raises(Fatal):
         client.history({})
+
+
+@pytest.mark.parametrize('error', [
+    requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError])
+@pytest.mark.parametrize('swallowed', [False, True])
+def test_body_read_retries(error, swallowed):
+    api, limiter = Mock(), Mock()
+    session = api.service.session
+    session.request.side_effect = [error(), Mock(status_code=200)]
+
+    def history(data):
+        if swallowed:
+            try:
+                session.request('GET', 'test')
+            except error:
+                return dict(code=-99)
+        elif limiter.acquire.call_count == 1:
+            raise error()
+        return dict(s='ok')
+
+    api.history.side_effect = history
+    client = MarketClient(api, limiter, sleep=Mock())
+    assert client.history({})['s'] == 'ok'
+    assert limiter.acquire.call_count == 2
+
+
+@pytest.mark.parametrize('error', [requests.exceptions.InvalidURL, requests.exceptions.MissingSchema])
+def test_invalid_request_not_retried(error):
+    api = Mock()
+    api.history.side_effect = error()
+    with pytest.raises(error):
+        MarketClient(api, Mock(), sleep=Mock()).history({})
+    assert api.history.call_count == 1
