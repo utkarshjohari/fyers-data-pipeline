@@ -1,5 +1,7 @@
 # Phase 1 pilot
 
+See the [50-stock verification checklist](corporate_actions_checklist.md) before the stock pilot.
+
 Populate reference/corporate_actions.csv from NSE Corporate Actions (Equities)
 and NSE F&O circulars for contract adjustments. Use the bucket ticker, ISO ex-date,
 split, bonus, rights, other or demerger, and a positive multiplier converting
