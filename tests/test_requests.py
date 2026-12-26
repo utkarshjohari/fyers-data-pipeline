@@ -81,3 +81,26 @@ def test_http_abort_even_with_transient_json(status):
     with pytest.raises(Fatal):
         MarketClient(api,Mock()).history({})
     assert api.history.call_count == 1
+
+
+def test_nested_standard_quota():
+    api = Mock()
+    api.fno_historical_data.return_value = {
+        'code':-50,'s':'error','message':'Invalid input',
+        'data':{'resolution':"You've reached the Standard plan limit of 10 requests/day for expired F&O intraday data. For higher API limits, take a FYERS Prime subscription through FYERS Web or App → Profile → FYERS Prime, or visit FYERS - Web . "}}
+    with pytest.raises(Fatal):
+        MarketClient(api,Mock()).fno_historical_data({})
+    assert api.fno_historical_data.call_count == 1
+
+
+def test_nested_validation_and_retry_scope():
+    api = Mock()
+    client = MarketClient(api,Mock(),sleep=Mock())
+    api.history.return_value = dict(s='error',code=-50,message='Invalid input',data={'limit':'positive integer required'})
+    assert client.history({})['code']==-50
+    api.history.return_value = dict(s='error',code=-99,message='bad request',data=['timeout'])
+    assert client.history({})['code']==-99
+    assert api.history.call_count==2
+    api.history.return_value = dict(s='error',code=-50,data=[{'details':['STANDARD PLAN LIMIT']}])
+    with pytest.raises(Fatal):
+        client.history({})

@@ -73,6 +73,14 @@ def sanitized(value):
     return value
 
 
+def error_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list,dict)):
+        for item in (value.values() if isinstance(value,dict) else value):
+            yield from error_strings(item)
+
+
 class MarketClient:
     """Synchronous SDK adapter restricted to four read-only market data GETs."""
     def __init__(self, sdk, limiter, sleep=time.sleep):
@@ -121,10 +129,13 @@ class MarketClient:
             status = self.status
             code = str(resp.get('code',''))
             message = ' '.join(str(resp.get(k,'')) for k in ('message','errmsg','msg')).lower()
+            quota_text = message
+            if code.startswith('-') or resp.get('s') == 'error' or (status and status >= 400):
+                quota_text += ' ' + ' '.join(error_strings(resp.get('data'))).lower()
             fatal = (status in (401,403,429) or code in {
                 '429','-429','-360','-8','-15','-16','-17','401','-352','403'}
-                or re.search(r'quota|rate.?limit|too many requests|limit exceeded|\b429\b',message)
-                or (code == '-50' and re.search('limit|plan',message))
+                or re.search(r'quota|rate.?limit|too many requests|limit exceeded|\b429\b',quota_text)
+                or (code == '-50' and re.search('limit|plan',quota_text))
                 or re.search('invalid (access )?token|token.*(expired|invalid)|unauthorized|permission denied',message))
             server = (status is not None and 500 <= status < 600) or bool(re.fullmatch(r'5\d\d',code))
             retry = self.network or server or (code == '-99' and TRANSIENT.search(message))
@@ -134,8 +145,9 @@ class MarketClient:
                     status is None or status < 400) and not code.startswith('-'):
                 return resp
             clean = sanitized(resp)
+            category = 'FYERS_FATAL' if fatal else ('PARAMETER_ERROR' if code=='-50' else 'FYERS_ERROR')
             logging.error('%s attempt=%d HTTP=%s payload=%s response=%s',
-                          'PARAMETER_ERROR' if code=='-50' else 'FYERS_ERROR',
+                          category,
                           attempt+1,status,sanitized(payload),clean)
             if fatal:
                 raise Fatal(f'FYERS_FATAL HTTP={status} code={code}')
