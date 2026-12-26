@@ -269,3 +269,29 @@ def test_empty_option_candles():
     for _ in range(2):
         with pytest.raises(fetch_options.ContractAPIError):
             fetch_options.fetch_contract_1m(*args)
+
+
+def test_engine_checkpoint_eligibility(state):
+    from backtest.config_loader import load
+    from backtest.data_loader import session
+    from backtest.options_engine import Market
+    from backtest.schema_adapter import Missing
+    from backtest.synthetic import generate
+
+    generate(state/'data', days=1, symbols=('NIFTY50',))
+    cfg = load()
+    cfg['checkpoint_db'] = config.CHECKPOINT_DB
+    cfg['duckdb']['temp_directory'] = str(state/'spill')
+    with closing(fetch_options.init_db()) as db, session(cfg) as reader:
+        for status in ('partial', 'partial_error', 'error', 'partial_spot',
+                       'no_data_only', 'complete', 'parity_unavailable'):
+            with db:
+                db.execute("""INSERT OR REPLACE INTO option_expiries(underlying,expiry_date,status)
+                              VALUES ('NSE:NIFTY50-INDEX','2025-08-28',?)""", (status,))
+            market = Market(reader, state/'data/NIFTY50', cfg)
+            expiry = min(market.files)
+            if status in ('complete', 'parity_unavailable'):
+                market.chain(expiry)
+            else:
+                with pytest.raises(Missing, match=f'INCOMPLETE_EXPIRY .* {status}$'):
+                    market.chain(expiry)

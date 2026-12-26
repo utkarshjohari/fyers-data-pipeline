@@ -55,11 +55,14 @@ class Market:
         if self.files and (root.resolve()==(ROOT/'data').resolve() or 'checkpoint_db' in cfg) and checkpoint.exists():
             underlying = json.loads((ROOT/'symbols.json').read_text())[self.symbol]['fyers']
             with closing(sqlite3.connect(checkpoint.resolve().as_uri()+'?mode=ro',uri=True)) as state:
-                for expiry, in state.execute(
-                        "SELECT expiry_date FROM option_expiries WHERE underlying=? AND status='parity_failed'",
+                for expiry, status in state.execute(
+                        "SELECT expiry_date, status FROM option_expiries WHERE underlying=?",
                         (underlying,)):
+                    if status in ("complete", "parity_unavailable"):
+                        continue
+                    reason = "PARITY_FAILED_EXPIRY" if status == "parity_failed" else "INCOMPLETE_EXPIRY"
                     self.failures[pd.Timestamp(expiry).date()] = (
-                        'PARITY_FAILED_EXPIRY',f'PARITY_FAILED_EXPIRY {self.symbol} {expiry}')
+                        reason, f"{reason} {self.symbol} {expiry} {status}")
         self.incomplete_months = set()
 
     def bars(self,p):
