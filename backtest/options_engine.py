@@ -1,3 +1,7 @@
+from contextlib import closing
+from pathlib import Path
+import json
+import sqlite3
 from dataclasses import replace
 from functools import lru_cache
 from hashlib import sha1
@@ -8,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from src.actions import load_actions, traded, parity, width
+from .config_loader import ROOT
 from .data_loader import read, read_relation, resample, MINUTES
 from .schema_adapter import Missing, OHLC
 from .costs_and_lots import lot, size, charges, slip
@@ -45,6 +50,16 @@ class Market:
         self.contract = lru_cache(16)(self._contract)
         self.chain = lru_cache(2)(self._chain)
         self.failures = {}
+        root = path.parent.parent if self.stock else path.parent
+        checkpoint = Path(cfg.get('checkpoint_db',root.parent/'state/checkpoint.sqlite'))
+        if self.files and (root.resolve()==(ROOT/'data').resolve() or 'checkpoint_db' in cfg) and checkpoint.exists():
+            underlying = json.loads((ROOT/'symbols.json').read_text())[self.symbol]['fyers']
+            with closing(sqlite3.connect(checkpoint.resolve().as_uri()+'?mode=ro',uri=True)) as state:
+                for expiry, in state.execute(
+                        "SELECT expiry_date FROM option_expiries WHERE underlying=? AND status='parity_failed'",
+                        (underlying,)):
+                    self.failures[pd.Timestamp(expiry).date()] = (
+                        'PARITY_FAILED_EXPIRY',f'PARITY_FAILED_EXPIRY {self.symbol} {expiry}')
         self.incomplete_months = set()
 
     def bars(self,p):

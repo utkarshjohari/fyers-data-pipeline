@@ -79,3 +79,28 @@ def parity(bars, spot, tolerance):
         return 'PARITY_CHECK_UNAVAILABLE'
     if ((estimates / spot - 1).abs() > tolerance).any():
         return 'CORP_ACTION_MISMATCH'
+
+
+def expiry_parity(bars, spot, symbol, settings):
+    """One forward per liquid timestamp, matched to valid converted spot."""
+    limit = settings['parity_threshold']['index' if symbol in INDICES else 'stock']
+    minimum = settings['min_parity_pairs']
+    maximum = settings['parity_max_bad_fraction']
+    if type(minimum) is not int or minimum < 1 or not 0 <= maximum <= 1 or not limit > 0:
+        raise ValueError('INVALID_PARITY_SETTINGS')
+    clean = bars.reset_index()
+    clean = clean[~clean.duplicated(['timestamp','strike','option_type'],keep=False)]
+    estimates = forwards(clean.set_index('timestamp'))
+    deviation = (estimates / spot.where(spot > 0).reindex(estimates.index) - 1).abs().dropna()
+    median = deviation.median()
+    fraction = (deviation > limit).mean()
+    if len(deviation) < minimum:
+        reason = 'PARITY_CHECK_UNAVAILABLE'
+    elif median > limit or fraction > maximum:
+        reason = 'CORP_ACTION_MISMATCH'
+    else:
+        reason = 'OK'
+    return dict(parity=reason, paired_minutes=len(deviation), median_deviation=median,
+                bad_fraction=fraction, max_deviation=deviation.max(),
+                min_strike=bars.strike.min(), max_strike=bars.strike.max(),
+                min_spot=spot.min(), max_spot=spot.max())

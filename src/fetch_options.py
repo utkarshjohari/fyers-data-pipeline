@@ -1,3 +1,5 @@
+import hashlib
+import os
 import argparse
 import csv
 import json
@@ -13,11 +15,11 @@ import pandas as pd
 import yaml
 from fyers_apiv3 import fyersModel
 if __package__:
-    from .actions import converted, load_actions, forwards, INDICES, width
+    from .actions import converted, load_actions, expiry_parity, width
     from . import config
     from .fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan
 else:
-    from actions import converted, load_actions, forwards, INDICES, width
+    from actions import converted, load_actions, expiry_parity, width
     import config
     from fetch_common import deduplicate, paced_call, MarketClient, Limiter, require_plan
 
@@ -37,21 +39,23 @@ def init_db() -> sqlite3.Connection:
     with conn:
         conn.execute('BEGIN IMMEDIATE')
         columns = {r[1] for r in conn.execute('PRAGMA table_info(option_expiries)')}
-        if columns and 'no_data_contracts' not in columns:
+        if columns and 'action_signature' not in columns:
             conn.execute('ALTER TABLE option_expiries RENAME TO old_expiries')
         conn.execute("""CREATE TABLE IF NOT EXISTS option_expiries (
             underlying TEXT, expiry_date TEXT, contracts_fetched INTEGER, rows INTEGER,
             status TEXT NOT NULL CHECK(status IN
-                ('complete','partial_error','error','no_data_only','partial_spot')),
-            window_start TEXT, radius INTEGER, no_data_contracts INTEGER,
+                ('complete','partial_error','error','no_data_only','partial_spot','partial','parity_failed','parity_unavailable')),
+            window_start TEXT, radius INTEGER, no_data_contracts INTEGER, action_signature TEXT,
             PRIMARY KEY (underlying, expiry_date))""")
-        if columns and 'no_data_contracts' not in columns:
+        if columns and 'action_signature' not in columns:
             # Legacy CHECK constraints exclude partial_spot. Force session revalidation.
             start = 'window_start' if 'window_start' in columns else 'NULL'
+            radius = 'radius' if 'radius' in columns else 'NULL'
+            empty = 'no_data_contracts' if 'no_data_contracts' in columns else 'NULL'
             conn.execute(f"""INSERT INTO option_expiries
                 SELECT underlying,expiry_date,contracts_fetched,rows,
                 CASE WHEN rows>0 THEN 'partial_error' ELSE 'error' END,
-                {start},NULL,NULL FROM old_expiries""")
+                {start},{radius},{empty},NULL FROM old_expiries""")
             conn.execute('DROP TABLE old_expiries')
     conn.execute("""CREATE TABLE IF NOT EXISTS contract_windows (
         underlying TEXT, expiry TEXT, symbol TEXT, window_start TEXT, status TEXT,
@@ -220,7 +224,7 @@ def save_expiry(frames, out_file):
         temp_path = Path(tmp.name)
     try:
         merged.to_parquet(temp_path, index=False, compression="zstd", engine="pyarrow", row_group_size=8192)
-        temp_path.replace(out_file)
+        os.replace(temp_path,out_file)
     finally:
         temp_path.unlink(missing_ok=True)
     return merged["symbol"].nunique(), len(merged)
@@ -228,12 +232,14 @@ def save_expiry(frames, out_file):
 
 def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                bucket_dir: Path, retry_no_data=False, max_expiries=None,
-               monthly_lookback_days=config.MONTHLY_LOOKBACK_DAYS, from_date=None, to_date=None) -> int:
+               monthly_lookback_days=config.MONTHLY_LOOKBACK_DAYS, from_date=None, to_date=None,
+               allow_parity_fetch=False) -> int:
     spot_file = bucket_dir / "spot_1m.parquet"
     if not spot_file.exists():
         raise RuntimeError(f"SPOT_FILE_MISSING {name}")
 
     actions = load_actions()
+    signature = hashlib.sha256(json.dumps(actions.get(name,{}),sort_keys=True).encode()).hexdigest()
     settings = yaml.safe_load((config.ROOT_DIR/'configs/global.yaml').read_text())
     radius = width(settings,name)
     spot = pd.read_parquet(spot_file)
@@ -259,7 +265,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
     attempted = 0
     if not any((not from_date or e>=from_date) and (not to_date or e<=to_date) for e in expiries):
         raise RuntimeError(f'ZERO_EXPIRIES_IN_RANGE {name}')
-    skip = {'complete','no_data_only'}
+    skip = {'complete','no_data_only','parity_unavailable'}
     prev_expiry = None
     for expiry in expiries:
         if (from_date and expiry < from_date) or (to_date and expiry > to_date):
@@ -268,7 +274,7 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         if max_expiries is not None and attempted >= max_expiries:
             break
         checkpoint = conn.execute(
-            "SELECT status, window_start, radius FROM option_expiries WHERE underlying=? AND expiry_date=?",
+            "SELECT status, window_start, radius, action_signature FROM option_expiries WHERE underlying=? AND expiry_date=?",
             (underlying, expiry),
         ).fetchone()
         # Nearest weekly window: day after previous expiry through current expiry
@@ -295,6 +301,13 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         missing = expected - set(spot_window.date_str)
         if missing:
             log_missing(underlying,expiry,'ALL','PARTIAL_SPOT '+','.join(sorted(missing)))
+        if checkpoint and checkpoint[3] != signature:
+            print(name,expiry,'ACTION_SIGNATURE_CHANGED')
+            checkpoint = None
+        if checkpoint and checkpoint[0]=='parity_failed' and not allow_parity_fetch and not expanding:
+            print(name,expiry,'PARITY_FAILED_EXPIRY')
+            prev_expiry = expiry
+            continue
         if (not missing and checkpoint and checkpoint[0] in skip and not expanding
                 and (checkpoint[2] or 0) >= radius
                 and (checkpoint[0]=='no_data_only' or out_file.exists()) and not retry_no_data):
@@ -304,9 +317,9 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
         attempted += 1
         if spot_window.empty:
             with conn:
-                conn.execute("""INSERT INTO option_expiries VALUES (?,?,0,0,'partial_spot',?,?,0)
+                conn.execute("""INSERT INTO option_expiries VALUES (?,?,0,0,'partial_spot',?,?,0,?)
                     ON CONFLICT(underlying,expiry_date) DO UPDATE SET status='partial_spot'""",
-                    (underlying,expiry,win_start,radius))
+                    (underlying,expiry,win_start,radius,signature))
             print(f'[{name}] {expiry} partial_spot NO_SPOT_ROWS')
             prev_expiry = expiry
             continue
@@ -336,6 +349,21 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
                 log_missing(underlying,expiry,'ALL',str(exc))
                 raise
 
+        ref = converted(actions,name,expiry,spot_window.set_index('timestamp').close)
+        if targets and not allow_parity_fetch:
+            strikes = [parse_contract(sym)[0] for sym in symbols]
+            if ref.max() < min(strikes) or ref.min() > max(strikes):
+                reason = (f'SPOT_OUTSIDE_STRIKES strikes={min(strikes)}..{max(strikes)} '
+                          f'spot={ref.min()}..{ref.max()}')
+                with conn:
+                    conn.execute('''INSERT INTO option_expiries VALUES (?,?,?,?,'parity_failed',?,?,0,?)
+                        ON CONFLICT(underlying,expiry_date) DO UPDATE SET status='parity_failed',
+                        action_signature=excluded.action_signature,window_start=excluded.window_start''',
+                        (underlying,expiry,len(saved),sum(map(len,expiry_frames)),win_start,radius,signature))
+                log_missing(underlying,expiry,'ALL',reason)
+                print(name,expiry,reason)
+                prev_expiry = expiry
+                continue
         if not targets and not has_errors:
             log_missing(underlying,expiry,'ALL','NO_VALID_CONTRACTS')
             has_errors = True
@@ -363,22 +391,6 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             else:
                 expiry_frames.append(df)
 
-        if not expiry_frames:
-            print(f'WARNING PARITY_CHECK_UNAVAILABLE {name} {expiry}')
-            log_missing(underlying,expiry,'ALL','PARITY_CHECK_UNAVAILABLE')
-        else:
-            bars = pd.concat(expiry_frames).drop_duplicates(['symbol','timestamp'],keep='last')
-            estimates = forwards(bars.set_index('timestamp'))
-            ref = converted(actions,name,expiry,spot_window.set_index('timestamp').close)
-            deviation = (estimates / ref.reindex(estimates.index) - 1).abs().dropna()
-            threshold = settings['parity_threshold']['index' if name in INDICES else 'stock']
-            if deviation.empty:
-                print(f'WARNING PARITY_CHECK_UNAVAILABLE {name} {expiry}')
-                log_missing(underlying, expiry, 'ALL', 'PARITY_CHECK_UNAVAILABLE')
-            elif deviation.max() > threshold:
-                log_missing(underlying, expiry, 'ALL', 'CORP_ACTION_MISMATCH')
-                raise RuntimeError(f'CORP_ACTION_MISMATCH {name} {expiry} {deviation.idxmax()} '
-                                   f'max_deviation={deviation.max():.2%}')
         count, total_rows = save_expiry(expiry_frames, out_file) if expiry_frames else (0, 0)
         if missing:
             status = 'partial_spot'
@@ -391,10 +403,25 @@ def run_bucket(fyers, conn: sqlite3.Connection, name: str, underlying: str,
             conn.executemany("INSERT OR REPLACE INTO contract_windows VALUES (?,?,?,?,?)",updates)
             conn.execute(
                 """INSERT OR REPLACE INTO option_expiries
-                   (underlying, expiry_date, contracts_fetched, rows, status, window_start, radius, no_data_contracts)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (underlying, expiry, count, total_rows, status, win_start,radius,no_data),
+                   (underlying, expiry_date, contracts_fetched, rows, status, window_start, radius, no_data_contracts, action_signature)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (underlying, expiry, count, total_rows, 'partial', win_start,radius,no_data,signature),
             )
+        if count:
+            bars = pd.read_parquet(out_file).set_index('timestamp')
+            stats = expiry_parity(bars,ref,name,settings)
+            print(name,expiry,stats)
+            if stats['parity'] != 'OK':
+                log_missing(underlying,expiry,'ALL',str(stats))
+                if stats['parity']=='CORP_ACTION_MISMATCH':
+                    status = 'parity_failed'
+                elif status=='complete':
+                    status = 'parity_unavailable'
+        else:
+            log_missing(underlying,expiry,'ALL','PARITY_CHECK_UNAVAILABLE')
+        with conn:
+            conn.execute('UPDATE option_expiries SET status=? WHERE underlying=? AND expiry_date=?',
+                         (status,underlying,expiry))
         print(f"[{name}] expiry={expiry} {status}: {count} contracts, {no_data} no_data, {total_rows:,} rows")
         prev_expiry = expiry
     return attempted
@@ -410,6 +437,7 @@ def main():
                              "0 disables overlap). More history increases API and disk usage.")
     parser.add_argument('--from-date',type=date.fromisoformat)
     parser.add_argument('--to-date',type=date.fromisoformat)
+    parser.add_argument('--allow-parity-fetch','--retry-parity-failed',action='store_true')
     args = parser.parse_args()
     if args.from_date and args.to_date and args.from_date > args.to_date:
         parser.error('from-date must precede or equal to-date')
@@ -441,10 +469,10 @@ def main():
             attempted = run_bucket(fyers, conn, name, underlying, bucket_dir,
                                    args.retry_no_data, remaining, args.monthly_lookback_days,
                                    args.from_date and args.from_date.isoformat(),
-                                   args.to_date and args.to_date.isoformat())
+                                   args.to_date and args.to_date.isoformat(),args.allow_parity_fetch)
             incomplete = conn.execute(
                 '''SELECT expiry_date,status FROM option_expiries
-                   WHERE underlying=? AND expiry_date BETWEEN ? AND ? AND status!='complete' ''',
+                   WHERE underlying=? AND expiry_date BETWEEN ? AND ? AND status NOT IN ('complete','parity_unavailable') ''',
                 (underlying,str(args.from_date or date.min),str(args.to_date or date.max))).fetchall()
             failed.extend((name,*row) for row in incomplete)
             if remaining is not None:

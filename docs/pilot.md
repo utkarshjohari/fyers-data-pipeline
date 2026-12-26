@@ -83,3 +83,19 @@ Check five receipts against real IST charts for entry and exit timestamps,
 spot price, expiry, strike, side, option OHLC, trigger and modeled slippage.
 If fewer than five exist, report the shortfall and skip reasons. Return only
 sanitized summaries, checkpoint statuses and chart findings.
+
+### Expiry parity checkpoints
+
+A download publishes Parquet and commits contract progress with a provisional
+partial status before evaluating parity. At least 10 matched liquid minutes
+are required. With fewer pairs, an otherwise complete expiry is marked
+parity_unavailable, a warning reused on rerun. Review these before analysis.
+With sufficient pairs, the median deviation above the bucket threshold or
+more than 5% of deviations above it produces parity_failed. The engine
+blocks that expiry and retains its separate entry-minute check.
+
+An entirely disjoint spot and listed strike range blocks candle requests.
+Use --allow-parity-fetch (alias --retry-parity-failed) for investigation.
+The override retains the post-download parity test. Editing the symbol's
+action records invalidates the cached evaluation. Re-run the downloader
+before using the new assumptions. Restart the engine to reload checkpoints.

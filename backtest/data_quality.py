@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 
 import duckdb
-from src.actions import converted, load_actions, width, INDICES, forwards
+from src.actions import converted, load_actions, width, INDICES, expiry_parity
 from .config_loader import load, ROOT
 from .costs_and_lots import lot
 import numpy as np
@@ -100,19 +100,14 @@ def report(folder, output, cfg, actions, windows=None):
             step = np.diff(strikes).min()
         hits = (coverage(rows,ref,step,width(cfg,symbol),modes) if step and len(ref)
                 else dict.fromkeys(modes,'COVERAGE_UNAVAILABLE'))
-        clean = rows[~rows.duplicated(['timestamp','strike','option_type'],keep=False)]
-        estimates = forwards(clean.set_index('timestamp'))
-        deviation = (estimates / ref.reindex(estimates.index) - 1).abs().dropna()
-        limit = cfg['parity_threshold']['index' if symbol in INDICES else 'stock']
+        diagnostics = expiry_parity(rows.set_index('timestamp'),ref,symbol,cfg)
         detail = dict(expiry=expiry,start=start,strikes=len(strikes),low=min(strikes),high=max(strikes),
                       step=step,spot_minutes=len(ref),duplicates=int(rows.duplicates.sum()),
                       zero_prices=int(rows.zero_prices.sum()),missing_spot_days=sorted(expected-sessions),
                       missing_option_days=sorted(expected-set(rows.day)),
                       volume_sample=rows.volume.value_counts().head(10).to_dict(),
                       lot_source=daily.lot_source.iloc[0],non_divisible=daily.non_divisible.sum(min_count=1),
-                      paired_minutes=len(deviation),max_deviation=deviation.max(),
-                      parity=('PARITY_CHECK_UNAVAILABLE' if deviation.empty else
-                              'CORP_ACTION_MISMATCH' if deviation.max()>limit else 'OK'),**hits)
+                      **diagnostics,**hits)
         print(symbol,detail)
         summary.append(detail)
     if not summary:

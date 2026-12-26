@@ -173,3 +173,62 @@ def test_columns_required():
     api.fno_historical_data.return_value = dict(s='ok',candles=[[1]*12])
     with pytest.raises(fetch_options.ContractAPIError,match='INVALID_CANDLE_COLUMNS'):
         fetch_options.fetch_contract_1m(api,'X',100,'CE','2025-01-01','2025-01-02')
+
+
+@pytest.mark.parametrize('bad,n,status',[(1,20,'complete'),(16,20,'parity_failed'),(5,5,'parity_unavailable')])
+def test_expiry_parity(state, monkeypatch, bad, n, status):
+    from backtest.data_quality import report
+    from backtest.config_loader import load
+    folder = state/'NIFTY50'
+    folder.mkdir()
+    days = pd.bdate_range('2025-07-01','2025-08-28',tz='Asia/Kolkata')
+    times = pd.date_range(days[-1]+pd.Timedelta('9h15m'),periods=n,freq='min')
+    pd.DataFrame(dict(timestamp=days.append(times),close=100)).to_parquet(folder/'spot_1m.parquet')
+    monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:['2025-08-28','2025-09-04'])
+    api = Mock()
+    api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(
+        options=['X25AUG100CE','X25AUG100PE'])))
+    def fetch(api,symbol,strike,side,start,end):
+        return pd.DataFrame(dict(timestamp=times,symbol=symbol,strike=strike,option_type=side,
+            open=10,low=10,high=60,close=[60 if side=='CE' and i<bad else 10 for i in range(n)],volume=10))
+    monkeypatch.setattr(fetch_options,'fetch_contract_1m',fetch)
+    with closing(fetch_options.init_db()) as db:
+        assert fetch_options.run_bucket(api,db,'NIFTY50','X',folder)==2
+        assert db.execute("SELECT status,rows FROM option_expiries WHERE expiry_date='2025-08-28'").fetchone()==(status,2*n)
+        assert db.execute('SELECT count(*) FROM contract_windows').fetchone()==(4,)
+    assert report(folder,state/'out',load(),{}) == (status=='parity_failed')
+
+
+def test_range_guard(state,monkeypatch):
+    monkeypatch.setattr(fetch_options,'fetch_expiry_dates',lambda *_:['2025-08-28'])
+    pd.DataFrame(dict(timestamp=pd.bdate_range('2025-07-01','2025-08-28'),close=50)).to_parquet(state/'spot_1m.parquet')
+    api = Mock()
+    api.history_underlying_symbols.return_value = dict(s='ok',data=dict(contracts=dict(options=['X25AUG100CE'])))
+    api.fno_historical_data.return_value = dict(s='no_data')
+    with closing(fetch_options.init_db()) as db:
+        args = (api,db,'TEST','X',state)
+        fetch_options.run_bucket(*args)
+        assert db.execute('SELECT status FROM option_expiries').fetchone()==('parity_failed',)
+        assert not api.fno_historical_data.called
+        assert fetch_options.run_bucket(*args)==0
+        fetch_options.run_bucket(*args,allow_parity_fetch=True)
+        assert api.fno_historical_data.call_count==1
+
+
+def test_engine_failed_checkpoint(state):
+    from backtest.options_engine import Market
+    from backtest.config_loader import load
+    from backtest.data_loader import session
+    from backtest.synthetic import generate
+    from backtest.schema_adapter import Missing
+    generate(state/'data',days=1,symbols=('NIFTY50',))
+    with closing(fetch_options.init_db()) as db, db:
+        db.execute("""INSERT INTO option_expiries(underlying,expiry_date,status)
+                      VALUES ('NSE:NIFTY50-INDEX','2025-08-28','parity_failed')""")
+    cfg = load()
+    cfg['checkpoint_db'] = config.CHECKPOINT_DB
+    cfg['duckdb']['temp_directory'] = str(state/'spill')
+    with session(cfg) as db:
+        m = Market(db,state/'data/NIFTY50',cfg)
+        with pytest.raises(Missing,match='PARITY_FAILED_EXPIRY'):
+            m.chain(min(m.files))
